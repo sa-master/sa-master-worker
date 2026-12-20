@@ -1,4 +1,5 @@
 import { json } from "../lib/json.js";
+import { flags } from "../lib/flags.js";
 
 export async function handleHealth(request, env, headers) {
   return json(
@@ -12,6 +13,8 @@ export async function handleHealth(request, env, headers) {
         CHAT_ID: !!env.CHAT_ID,
         ADMIN_TOKEN: !!env.ADMIN_TOKEN,
       },
+      // Етап 1: видно, чи увімкнено тарифні обмеження (для швидкої перевірки після деплою)
+      flags: flags(env),
       time: new Date().toISOString(),
     },
     headers
