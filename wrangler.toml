@@ -2,6 +2,8 @@ name = "sa-master-worker"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 compatibility_flags = ["global_fetch_strictly_public"]
+# Не стирати змінні, додані вручну в панелі Cloudflare, під час wrangler deploy
+keep_vars = true
 
 [[d1_databases]]
 binding = "DB"
@@ -15,6 +17,8 @@ bucket_name = "sa-master-files"
 [vars]
 ENVIRONMENT = "production"
 CALCULATOR_URL = "https://sa-master.pro/calculator.html"
+# FEATURE FLAG (Етап 1): "false" = як раніше, "true" = тарифні обмеження. Відкат — поставити "false".
+ENABLE_PAYWALL = "false"
 
 [observability]
 enabled = true
