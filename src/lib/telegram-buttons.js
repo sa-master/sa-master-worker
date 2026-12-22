@@ -1,4 +1,5 @@
 import { STATUS_LABELS } from "./statuses.js";
+import { clientTextLine } from "./client-text.js";
 
 /* =========================================================
  * ADMIN
@@ -114,6 +115,11 @@ export function formatRequestText(req, { compact = false } = {}) {
 
   if (req.source) {
     lines.push(`🔗 Джерело: ${req.source}`);
+  }
+
+  const written = clientTextLine(req);
+  if (written) {
+    lines.push(written);
   }
 
   lines.push(

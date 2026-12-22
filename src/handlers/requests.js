@@ -18,6 +18,7 @@ import {
   formatRequestText,
 } from "../lib/telegram-buttons.js";
 import { buildReplyRows } from "../lib/reply-link.js";
+import { clientTextLine } from "../lib/client-text.js";
 import {
   banMasterFromJobsGroup,
   unbanMasterFromJobsGroup,
@@ -304,7 +305,7 @@ async function showRequestCard(
       ? `📅 Консультація: ${req.consultation_date}`
       : null,
     `📊 Статус: ${statusLabel(req.status)}`,
-    req.notes ? `📝 ${req.notes}` : null,
+    clientTextLine(req),
   ].filter(Boolean).join("\n");
 
   const buttons = buildStatusButtons(
@@ -1137,7 +1138,7 @@ export async function handleCreateRequest(request, env, headers) {
       "uk-UA",
       { timeZone: "Europe/Kyiv" }
     )}`,
-    notes ? `📝 Опис: ${notes}` : null,
+    clientTextLine({ notes, request_details: requestDetails }),
   ].filter(Boolean).join("\n");
 
   const buttons = buildStatusButtons(
@@ -2500,12 +2501,13 @@ async function handleTelegramStatusUpdate(
     `📞 ${req.phone || "—"}`,
     `🔧 ${req.type_label || req.type || "—"}`,
     `📍 ${req.location || "—"}`,
+    clientTextLine(req),
     `📊 Статус: ${newLabel}`,
     `🕐 Оновлено: ${new Date().toLocaleString(
       "uk-UA",
       { timeZone: "Europe/Kyiv" }
     )}`,
-  ].join("\n");
+  ].filter((line) => line !== null).join("\n");
 
   const buttons = buildStatusButtons(
     req.request_code,
@@ -2694,13 +2696,14 @@ async function handleTransferToJobs(
     `📞 ${req.phone || "—"}`,
     `🔧 ${req.type_label || req.type || "—"}`,
     `📍 ${req.location || "—"}`,
+    clientTextLine(req),
     `📊 Статус: ${statusLabel(req.status)}`,
     "🤝 Передано в канал майстрів",
     `🕐 ${new Date().toLocaleString(
       "uk-UA",
       { timeZone: "Europe/Kyiv" }
     )}`,
-  ].join("\n");
+  ].filter((line) => line !== null).join("\n");
 
   const buttons = buildStatusButtons(
     req.request_code,
