@@ -17,8 +17,18 @@ import {
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
-import { buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
+import { answeredRows, buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
 import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
+import { canOfferTransfer, requestAllowsMasterTransfer } from "../lib/transfer.js";
+import {
+  createRequestChat,
+  getRequestChat,
+  markAnswered,
+  handleClientMessage,
+  handleOwnerReply,
+  handleChatCallback,
+  runReminders,
+} from "./client-chat.js";
 import {
   banMasterFromJobsGroup,
   unbanMasterFromJobsGroup,
@@ -31,22 +41,6 @@ const CURRENT_YEAR = 2026;
 const ESTIMATE_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const UPLOAD_LINK_TTL_MS = 2 * 60 * 60 * 1000;
 
-
-function requestAllowsMasterTransfer(req) {
-  if (!req?.request_details) return false;
-  try {
-    const details = typeof req.request_details === "string"
-      ? JSON.parse(req.request_details)
-      : req.request_details;
-    return details?.transfer_consent === "yes";
-  } catch {
-    return false;
-  }
-}
-
-function canOfferTransfer(req) {
-  return !req.transferred_to_jobs && requestAllowsMasterTransfer(req);
-}
 
 /* =========================================================
  * ADMIN: helpers
@@ -296,6 +290,8 @@ async function showRequestCard(
     return;
   }
 
+  const chat = await getRequestChat(env, req.id);
+
   const text = [
     `🏠 ЗАЯВКА ${req.request_code}`,
     "",
@@ -311,6 +307,7 @@ async function showRequestCard(
       : null,
     `📊 Статус: ${statusLabel(req.status)}`,
     clientTextLine(req),
+    chat?.client_tg_id ? "💬 Клієнт на зв'язку в боті" : null,
   ].filter(Boolean).join("\n");
 
   const buttons = buildStatusButtons(
@@ -324,7 +321,7 @@ async function showRequestCard(
     )
   );
 
-  buttons.unshift(...buildReplyRows(req));
+  buttons.unshift(...buildReplyRows(req), ...answeredRows(req, chat));
 
   if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
     buttons.push([{
@@ -386,7 +383,8 @@ async function showReplyScreen(
     req,
     template,
     env,
-    canOfferTransfer(req)
+    canOfferTransfer(req),
+    await getRequestChat(env, req.id)
   );
 
   await editMessageText(
@@ -1225,6 +1223,8 @@ export async function handleCreateRequest(request, env, headers) {
     }
   }
 
+  const chatUrl = await createRequestChat(env, requestId);
+
   const tg = await sendMessageWithButtons(env, text, buttons);
 
   if (!tg.ok) {
@@ -1240,6 +1240,7 @@ export async function handleCreateRequest(request, env, headers) {
       status: "new",
       status_label: statusLabel("new"),
       upload_token: uploadToken,
+      chat_url: chatUrl,
     },
   }, headers);
 }
@@ -1823,6 +1824,14 @@ export async function handleTelegramWebhook(
     );
   }
 
+  // Викликає sa-master-bot за розкладом
+  if (update.sa_cron === "reminders") {
+    return json(
+      { ok: true, reminded: await runReminders(env) },
+      headers
+    );
+  }
+
   /* -------------------------------------------------------
    * Звичайні повідомлення / команди.
    *
@@ -1843,10 +1852,19 @@ export async function handleTelegramWebhook(
 
     if (
       String(msg.from?.id) !==
-      String(env.CHAT_ID)
+        String(env.CHAT_ID) ||
+      text.startsWith("/start req_")
     ) {
+      // handled = false: sa-master-bot обробить повідомлення сам
       return json(
-        { ok: true },
+        { ok: true, handled: await handleClientMessage(env, msg) },
+        headers
+      );
+    }
+
+    if (await handleOwnerReply(env, msg)) {
+      return json(
+        { ok: true, handled: true },
         headers
       );
     }
@@ -2017,6 +2035,13 @@ export async function handleTelegramWebhook(
       messageId
     );
 
+    return json(
+      { ok: true },
+      headers
+    );
+  }
+
+  if (await handleChatCallback(env, cq)) {
     return json(
       { ok: true },
       headers
@@ -2600,6 +2625,8 @@ async function handleTelegramStatusUpdate(
     LIMIT 1
   `).bind(current.id).first();
 
+  await markAnswered(env, current.id);
+
   const text = [
     `🏠 ЗАЯВКА ${req.request_code}`,
     "",
@@ -2794,6 +2821,8 @@ async function handleTransferToJobs(
     );
   }
 
+
+  await markAnswered(env, req.id);
 
   const updatedText = [
     `🏠 ЗАЯВКА ${req.request_code}`,
