@@ -28,6 +28,9 @@ import {
   handleOwnerReply,
   handleChatCallback,
   runReminders,
+  runAutoTransfer,
+  listPending,
+  notifyClient,
 } from "./client-chat.js";
 import {
   banMasterFromJobsGroup,
@@ -1223,7 +1226,10 @@ export async function handleCreateRequest(request, env, headers) {
     }
   }
 
-  const chatUrl = await createRequestChat(env, requestId);
+  const chatUrl = await createRequestChat(env, requestId, {
+    timing,
+    request_details: requestDetails,
+  });
 
   const tg = await sendMessageWithButtons(env, text, buttons);
 
@@ -1827,9 +1833,21 @@ export async function handleTelegramWebhook(
   // Викликає sa-master-bot за розкладом
   if (update.sa_cron === "reminders") {
     return json(
-      { ok: true, reminded: await runReminders(env) },
+      {
+        ok: true,
+        transferred: await runAutoTransfer(env),
+        reminded: await runReminders(env),
+      },
       headers
     );
+  }
+
+  if (update.sa_cron === "pending") {
+    return json({ ok: true, items: await listPending(env) }, headers);
+  }
+
+  if (update.sa_notify) {
+    return json({ ok: true, delivered: await notifyClient(env, update.sa_notify) }, headers);
   }
 
   /* -------------------------------------------------------

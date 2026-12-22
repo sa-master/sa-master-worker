@@ -75,6 +75,7 @@ export async function publishRequestToJobs(env, request) {
         project: req.project,
         notes: req.notes,
         request_details: details,
+        decided: true, // рішення вже прийнято тут: одразу майстрам
       }),
       signal: controller.signal,
     });

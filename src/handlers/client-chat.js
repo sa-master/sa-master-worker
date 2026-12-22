@@ -1,6 +1,7 @@
 import { callTelegram, sendMessageWithButtons, editMessageText, answerCallbackQuery } from "../lib/telegram.js";
 import { replyText } from "../lib/reply.js";
 import { canOfferTransfer } from "../lib/transfer.js";
+import { publishRequestToJobs } from "./bridge.js";
 
 /* Переписка з клієнтом через бота + нагадування про заявки без відповіді.
  *
@@ -20,6 +21,11 @@ const LINK_TTL_DAYS = 30;
 const REMIND_FROM_HOUR = 8; // за Києвом
 const REMIND_TO_HOUR = 21;
 
+// Скільки заявка чекає на власника, перш ніж піти майстрам (якщо клієнт дозволив)
+const URGENT_TIMING = "Якнайшвидше";
+const TRANSFER_MINUTES = 120;
+const URGENT_TRANSFER_MINUTES = 30;
+
 let tableReady = false;
 
 async function ensureTable(env) {
@@ -33,9 +39,16 @@ async function ensureTable(env) {
       waiting_since TEXT,
       reminders INTEGER NOT NULL DEFAULT 0,
       reminded_at TEXT,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      transfer_due_at TEXT
     )
   `).run();
+  try {
+    // таблиця могла з'явитися раніше за цю колонку
+    await env.DB.prepare("ALTER TABLE request_chats ADD COLUMN transfer_due_at TEXT").run();
+  } catch (err) {
+    if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+  }
   tableReady = true;
 }
 
@@ -71,14 +84,14 @@ const requestByCode = (env, code) => env.DB.prepare(`
 
 /* Нова заявка: повертає посилання для клієнта або null. Помилка тут
  * не повинна зірвати саму заявку. */
-export async function createRequestChat(env, requestId) {
+export async function createRequestChat(env, requestId, req = {}) {
   try {
     await ensureTable(env);
     const token = crypto.randomUUID().replaceAll("-", "");
     await env.DB.prepare(`
-      INSERT INTO request_chats (request_id, token, waiting_since)
-      VALUES (?, ?, CURRENT_TIMESTAMP)
-    `).bind(requestId, token).run();
+      INSERT INTO request_chats (request_id, token, waiting_since, transfer_due_at)
+      VALUES (?, ?, CURRENT_TIMESTAMP, ?)
+    `).bind(requestId, token, canOfferTransfer(req) ? transferDueAt(req.timing) : null).run();
     return `https://t.me/${BOT_USERNAME}?start=req_${token}`;
   } catch (err) {
     console.error("Create request chat failed:", err);
@@ -103,7 +116,7 @@ export async function markAnswered(env, requestId) {
     await ensureTable(env);
     await env.DB.prepare(`
       UPDATE request_chats
-      SET waiting_since = NULL, reminders = 0, reminded_at = NULL
+      SET waiting_since = NULL, reminders = 0, reminded_at = NULL, transfer_due_at = NULL
       WHERE request_id = ?
     `).bind(requestId).run();
   } catch (err) {
@@ -331,15 +344,116 @@ export async function handleChatCallback(env, cq) {
 }
 
 /* =========================================================
- * Нагадування (sa-master-bot викликає кожні 30 хвилин)
+ * Нагадування (sa-master-bot викликає кожні 5 хвилин)
  * ========================================================= */
 
-function kyivHour() {
-  return Number(new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Kyiv",
-    hour: "2-digit",
-    hourCycle: "h23",
-  }).format(new Date()));
+const kyivClock = (date) => new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Europe/Kyiv",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+}).format(date);
+
+const kyivHour = () => Number(kyivClock(new Date()).slice(0, 2));
+
+/* Термінова: рівно за 30 хв. Звичайна: за 2 години робочого часу (8:00–21:00). */
+export function transferDueAt(timing, now = new Date()) {
+  const utc = (ms) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
+  let time = now.getTime();
+  if (timing === URGENT_TIMING) return utc(time + URGENT_TRANSFER_MINUTES * 60000);
+
+  let left = TRANSFER_MINUTES;
+  for (let guard = 0; guard < 10; guard++) {
+    const [h, m] = kyivClock(new Date(time)).split(":").map(Number);
+    const minute = h * 60 + m;
+    let skip = 0;
+    if (h < REMIND_FROM_HOUR) skip = REMIND_FROM_HOUR * 60 - minute;
+    else if (h >= REMIND_TO_HOUR) skip = (24 + REMIND_FROM_HOUR) * 60 - minute;
+    if (skip) {
+      time += skip * 60000;
+      continue;
+    }
+    const today = REMIND_TO_HOUR * 60 - minute;
+    if (left <= today) break;
+    time += today * 60000;
+    left -= today;
+  }
+  return utc(time + left * 60000);
+}
+
+/* Власник не відреагував вчасно, а клієнт дозволив передачу: віддаємо майстрам. */
+export async function runAutoTransfer(env) {
+  await ensureTable(env);
+  const rows = (await env.DB.prepare(`
+    SELECT r.*
+    FROM request_chats c
+    JOIN requests r ON r.id = c.request_id
+    WHERE c.transfer_due_at <= datetime('now')
+      AND r.status = 'new'
+      AND COALESCE(r.transferred_to_jobs, 0) = 0
+    ORDER BY c.transfer_due_at
+    LIMIT 3
+  `).all()).results || [];
+
+  let moved = 0;
+  for (const req of rows) {
+    // Одна спроба: якщо міст не спрацював, він сам повідомить власника,
+    // а заявка лишиться в нагадуваннях і ранковому списку.
+    const claim = await env.DB.prepare(`
+      UPDATE request_chats SET transfer_due_at = NULL
+      WHERE request_id = ? AND transfer_due_at IS NOT NULL
+    `).bind(req.id).run();
+    if (!claim.meta?.changes || !canOfferTransfer(req)) continue;
+
+    const result = await publishRequestToJobs(env, req);
+    if (!result.ok) continue;
+    moved++;
+
+    await markAnswered(env, req.id);
+    try {
+      await env.DB.prepare(`
+        INSERT INTO events (object_id, request_id, event_type, content, author_type)
+        VALUES (?, ?, 'transferred_to_jobs', 'Передано майстрам: минув час на рішення', 'system')
+      `).bind(req.object_id || null, req.id).run();
+    } catch (err) {
+      console.error("Auto transfer log failed:", err);
+    }
+    await callTelegram(env, "sendMessage", {
+      chat_id: env.CHAT_ID,
+      disable_notification: true,
+      text: `📤 Заявку ${req.request_code} · ${req.name || "Клієнт"} віддано майстрам, бо минув час на рішення.` +
+        (result.new_request_id ? ` Тепер це заявка №${result.new_request_id}.` : ""),
+      ...(result.new_request_id
+        ? { reply_markup: { inline_keyboard: [[{ text: "✅ Беру собі", callback_data: `ap:take:${result.new_request_id}` }]] } }
+        : {}),
+    });
+  }
+  return moved;
+}
+
+/* Для ранкового списку sa-master-bot. */
+export async function listPending(env) {
+  await ensureTable(env);
+  const rows = (await env.DB.prepare(`
+    SELECT r.request_code AS code, r.name
+    FROM request_chats c
+    JOIN requests r ON r.id = c.request_id
+    WHERE c.waiting_since IS NOT NULL
+      AND r.status NOT IN ('completed', 'cancelled')
+      AND r.created_at > datetime('now', '-14 days')
+    ORDER BY c.waiting_since
+    LIMIT 15
+  `).all()).results || [];
+  return rows.map((r) => ({ code: r.code, name: cut(r.name || "Клієнт", 40) }));
+}
+
+/* Службове повідомлення клієнту (майстра знайдено тощо). true = доставлено. */
+export async function notifyClient(env, { code, text } = {}) {
+  const req = code && text ? await requestByCode(env, code) : null;
+  const chat = req ? await getRequestChat(env, req.id) : null;
+  if (!chat?.client_tg_id) return false;
+  const sent = await callTelegram(env, "sendMessage", { chat_id: chat.client_tg_id, text: cut(text, 3500) });
+  return Boolean(sent.ok);
 }
 
 function waitingLabel(minutes) {
@@ -352,21 +466,30 @@ export async function runReminders(env, hour = kyivHour()) {
   if (hour < REMIND_FROM_HOUR || hour >= REMIND_TO_HOUR) return 0;
   await ensureTable(env);
 
-  // Перше нагадування: за годину (для «Якнайшвидше» за 30 хв),
-  // друге ще за 3 години, третє й останнє ще за 12.
+  // Перше нагадування: за годину, друге ще за 3 години, третє й останнє ще за 12.
+  // Якщо заявка сама піде майстрам: одне нагадування за пів години до цього.
+  // Термінові («Якнайшвидше»): без повторів, лише одне повідомлення за 30 хв,
+  // і тільки коли передати майстрам не можна.
   const rows = (await env.DB.prepare(`
     SELECT
       r.id, r.request_code, r.name,
-      CAST((julianday('now') - julianday(c.waiting_since)) * 1440 AS INTEGER) AS minutes
+      COALESCE(r.timing, '') = 'Якнайшвидше' AS urgent,
+      CAST((julianday('now') - julianday(c.waiting_since)) * 1440 AS INTEGER) AS minutes,
+      c.transfer_due_at
     FROM request_chats c
     JOIN requests r ON r.id = c.request_id
     WHERE c.waiting_since IS NOT NULL
       AND r.status NOT IN ('completed', 'cancelled')
       AND (
-        (c.reminders = 0 AND c.waiting_since <= datetime('now',
+        (c.transfer_due_at IS NOT NULL AND c.reminders = 0
+          AND COALESCE(r.timing, '') != 'Якнайшвидше'
+          AND c.transfer_due_at <= datetime('now', '+30 minutes'))
+        OR (c.transfer_due_at IS NULL AND c.reminders = 0 AND c.waiting_since <= datetime('now',
           CASE WHEN r.timing = 'Якнайшвидше' THEN '-30 minutes' ELSE '-60 minutes' END))
-        OR (c.reminders = 1 AND c.reminded_at <= datetime('now', '-3 hours'))
-        OR (c.reminders = 2 AND c.reminded_at <= datetime('now', '-12 hours'))
+        OR (c.transfer_due_at IS NULL AND COALESCE(r.timing, '') != 'Якнайшвидше' AND (
+          (c.reminders = 1 AND c.reminded_at <= datetime('now', '-3 hours'))
+          OR (c.reminders = 2 AND c.reminded_at <= datetime('now', '-12 hours'))
+        ))
       )
     ORDER BY c.waiting_since
     LIMIT 10
@@ -378,7 +501,8 @@ export async function runReminders(env, hour = kyivHour()) {
     [
       "⏰ ЧЕКАЮТЬ НА ВІДПОВІДЬ",
       "",
-      ...rows.map((r) => `• ${r.name || "Клієнт"} · ${r.request_code} · ${waitingLabel(r.minutes)}`),
+      ...rows.map((r) => `${r.urgent ? "🔥 Термінова:" : "•"} ${r.name || "Клієнт"} · ${r.request_code} · ${waitingLabel(r.minutes)}` +
+        (r.transfer_due_at ? `, о ${kyivClock(new Date(`${r.transfer_due_at.replace(" ", "T")}Z`))} віддам майстрам` : "")),
       "",
       "Якщо вже відповіли телефоном чи в месенджері, відкрийте заявку й натисніть «✅ Вже відповів».",
     ].join("\n"),
