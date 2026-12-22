@@ -2,15 +2,36 @@
 
 const MAX_LENGTH = 1500; // ліміт повідомлення Telegram — 4096 разом з рештою
 
-export function clientText(req) {
-  let details = req?.request_details;
-  if (typeof details === "string") {
-    try {
-      details = JSON.parse(details);
-    } catch {
-      details = null;
-    }
+const CHANNEL_LABELS = {
+  viber: "Viber",
+  telegram: "Telegram",
+  whatsapp: "WhatsApp",
+  call: "Подзвонити",
+};
+
+function requestDetails(req) {
+  const details = req?.request_details;
+  if (typeof details !== "string") return details || null;
+  try {
+    return JSON.parse(details);
+  } catch {
+    return null;
   }
+}
+
+/* Куди клієнт просив відповісти: viber | telegram | whatsapp | call | "" */
+export function contactChannel(req) {
+  const channel = requestDetails(req)?.contact_channel;
+  return Object.hasOwn(CHANNEL_LABELS, channel) ? channel : "";
+}
+
+export function contactChannelLine(req) {
+  const channel = contactChannel(req);
+  return channel ? `💬 Відповідь: ${CHANNEL_LABELS[channel]}` : null;
+}
+
+export function clientText(req) {
+  const details = requestDetails(req);
 
   const main = String(details?.work_description || details?.question || "").trim();
   const notes = String(req?.notes || "").trim();
