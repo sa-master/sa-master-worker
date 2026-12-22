@@ -17,7 +17,7 @@ import {
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
-import { buildReplyRows, buildReplyScreen } from "../lib/reply.js";
+import { buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
 import { clientTextLine } from "../lib/client-text.js";
 import {
   banMasterFromJobsGroup,
@@ -42,6 +42,10 @@ function requestAllowsMasterTransfer(req) {
   } catch {
     return false;
   }
+}
+
+function canOfferTransfer(req) {
+  return !req.transferred_to_jobs && requestAllowsMasterTransfer(req);
 }
 
 /* =========================================================
@@ -377,7 +381,11 @@ async function showReplyScreen(
     return;
   }
 
-  const { text, buttons } = buildReplyScreen(req, template);
+  const { text, buttons } = buildReplyScreen(
+    req,
+    template,
+    canOfferTransfer(req)
+  );
 
   await editMessageText(
     env,
@@ -2233,11 +2241,51 @@ export async function handleTelegramWebhook(
       newStatus,
     ] = data.split(":");
 
+    if (newStatus === "cancelled") {
+      const req = await env.DB.prepare(`
+        SELECT *
+        FROM requests
+        WHERE request_code = ?
+        LIMIT 1
+      `).bind(requestCode).first();
+
+      // Роботу ще не розпочато, а клієнт дозволив передачу —
+      // спершу пропонуємо її, бо відмова остаточна.
+      if (
+        req &&
+        ["new", "processing", "estimate"].includes(req.status) &&
+        canOfferTransfer(req)
+      ) {
+        const { text, buttons } = buildCancelScreen(req);
+
+        await editMessageText(env, chatId, messageId, text, buttons);
+        await answerCallbackQuery(env, cq.id, "");
+
+        return json(
+          { ok: true },
+          headers
+        );
+      }
+    }
+
     return handleTelegramStatusUpdate(
       env,
       headers,
       requestCode,
       newStatus,
+      cq.id,
+      chatId,
+      messageId,
+      workerOrigin
+    );
+  }
+
+  if (data.startsWith("cancel_now:")) {
+    return handleTelegramStatusUpdate(
+      env,
+      headers,
+      data.slice(11),
+      "cancelled",
       cq.id,
       chatId,
       messageId,

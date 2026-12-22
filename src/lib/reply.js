@@ -18,7 +18,7 @@ function cut(value, max) {
 const TEMPLATES = [
   {
     label: "Уточнити",
-    body: (place, hasText) => hasText
+    body: (place, { hasText }) => hasText
       ? `Отримали вашу заявку${place}. Хочу уточнити кілька деталей, щоб зорієнтувати по вартості. Коли вам зручно поговорити?`
       : `Отримали вашу заявку${place}. Підкажіть, будь ласка, що саме потрібно зробити і коли вам зручно поговорити?`,
   },
@@ -34,17 +34,19 @@ const TEMPLATES = [
   },
   {
     label: "Відмовити",
-    body: (place) =>
-      `Дякуємо за заявку${place}. На жаль, зараз не зможемо взяти цю роботу. Вибачте за незручності.`,
+    refusal: true,
+    body: (place, { canTransfer }) => canTransfer
+      ? `Дякуємо за заявку${place}. На жаль, зараз не зможемо взяти цю роботу. Можемо передати її іншому перевіреному майстру. Підходить вам такий варіант?`
+      : `Дякуємо за заявку${place}. На жаль, зараз не зможемо взяти цю роботу. Вибачте за незручності.`,
   },
 ];
 
-export function replyText(req, index) {
+export function replyText(req, index, canTransfer = false) {
   const name = cut(String(req.name || "").trim().split(/\s+/)[0], 30);
   const place = cut(req.location, 60);
   const hello = `Доброго дня${name ? `, ${name}` : ""}! Це SA-MASTER. `;
-  const hasText = Boolean(clientText(req));
-  const build = (p) => hello + TEMPLATES[index].body(p, hasText);
+  const context = { hasText: Boolean(clientText(req)), canTransfer };
+  const build = (p) => hello + TEMPLATES[index].body(p, context);
 
   const full = build(place ? ` (${place})` : "");
   return full.length <= COPY_LIMIT ? full : build("");
@@ -60,10 +62,16 @@ export function buildReplyRows(req) {
   }]];
 }
 
-/* Екран відповіді: { text, buttons }. */
-export function buildReplyScreen(req, rawIndex) {
+const transferButton = (req) => ({
+  text: "🤝 Передати майстрам",
+  callback_data: `transfer_to_jobs:${req.request_code}`,
+});
+
+/* Екран відповіді: { text, buttons }.
+ * canTransfer — клієнт дозволив передачу і заявку ще не передано. */
+export function buildReplyScreen(req, rawIndex, canTransfer = false) {
   const index = TEMPLATES[rawIndex] ? Number(rawIndex) : 0;
-  const draft = replyText(req, index);
+  const draft = replyText(req, index, canTransfer);
   const written = clientText(req);
   const phone = String(req.phone || "").replace(/\D/g, "");
   const encoded = encodeURIComponent(draft);
@@ -96,6 +104,30 @@ export function buildReplyScreen(req, rawIndex) {
         { text: "WhatsApp", url: `https://wa.me/${phone}?text=${encoded}` },
       ],
       [{ text: "📋 Скопіювати текст", copy_text: { text: draft } }],
+      ...(TEMPLATES[index].refusal && canTransfer ? [[transferButton(req)]] : []),
+      [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
+    ],
+  };
+}
+
+/* Перед остаточною відмовою пропонуємо передати заявку іншим майстрам. */
+export function buildCancelScreen(req) {
+  return {
+    text: [
+      `❌ ВІДМОВА · ${req.request_code}`,
+      `👤 ${req.name || "—"}`,
+      "",
+      "Клієнт дозволив передати заявку іншим майстрам. Передати замість відмови?",
+      "",
+      "Після відмови заявка закриється остаточно. Клієнт повідомлення не отримає, напишіть йому самі.",
+    ].join("\n"),
+    buttons: [
+      [transferButton(req)],
+      [{
+        text: "✍️ Написати клієнту про відмову",
+        callback_data: `reply:${req.request_code}:${TEMPLATES.findIndex((t) => t.refusal)}`,
+      }],
+      [{ text: "❌ Усе одно відмовити", callback_data: `cancel_now:${req.request_code}` }],
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
     ],
   };
