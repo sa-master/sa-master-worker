@@ -17,7 +17,7 @@ import {
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
-import { buildReplyRows } from "../lib/reply-link.js";
+import { buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
 import { clientTextLine } from "../lib/client-text.js";
 import {
   banMasterFromJobsGroup,
@@ -42,6 +42,10 @@ function requestAllowsMasterTransfer(req) {
   } catch {
     return false;
   }
+}
+
+function canOfferTransfer(req) {
+  return !req.transferred_to_jobs && requestAllowsMasterTransfer(req);
 }
 
 /* =========================================================
@@ -319,7 +323,7 @@ async function showRequestCard(
     )
   );
 
-  buttons.unshift(...buildReplyRows(req, env));
+  buttons.unshift(...buildReplyRows(req));
 
   if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
     buttons.push([{
@@ -336,6 +340,52 @@ async function showRequestCard(
   buttons.push([
     { text: "📋 До заявок", callback_data: "requests_list" },
   ]);
+
+  await editMessageText(
+    env,
+    chatId,
+    messageId,
+    text,
+    buttons
+  );
+
+  await answerCallbackQuery(env, callbackId, "");
+}
+
+/* =========================================================
+ * ADMIN: відповідь клієнту
+ * ========================================================= */
+
+async function showReplyScreen(
+  env,
+  callbackId,
+  requestCode,
+  template,
+  chatId,
+  messageId
+) {
+  const req = await env.DB.prepare(`
+    SELECT *
+    FROM requests
+    WHERE request_code = ?
+    LIMIT 1
+  `).bind(requestCode).first();
+
+  if (!req) {
+    await answerCallbackQuery(
+      env,
+      callbackId,
+      "❌ Заявку не знайдено",
+      true
+    );
+    return;
+  }
+
+  const { text, buttons } = buildReplyScreen(
+    req,
+    template,
+    canOfferTransfer(req)
+  );
 
   await editMessageText(
     env,
@@ -1155,13 +1205,8 @@ export async function handleCreateRequest(request, env, headers) {
   buttons.unshift(...buildReplyRows({
     request_code: requestCode,
     status: "new",
-    name,
     phone: normalizedPhone,
-    location,
-    address,
-    notes,
-    request_details: requestDetails,
-  }, env));
+  }));
 
   if (requestDetails) {
     let parsedRequestDetails = null;
@@ -1975,6 +2020,24 @@ export async function handleTelegramWebhook(
     );
   }
 
+  if (data.startsWith("reply:")) {
+    const [, requestCode, template] = data.split(":");
+
+    await showReplyScreen(
+      env,
+      cq.id,
+      requestCode,
+      template,
+      chatId,
+      messageId
+    );
+
+    return json(
+      { ok: true },
+      headers
+    );
+  }
+
   if (data === "masters_list") {
     await sendMastersMenu(
       env,
@@ -2178,11 +2241,51 @@ export async function handleTelegramWebhook(
       newStatus,
     ] = data.split(":");
 
+    if (newStatus === "cancelled") {
+      const req = await env.DB.prepare(`
+        SELECT *
+        FROM requests
+        WHERE request_code = ?
+        LIMIT 1
+      `).bind(requestCode).first();
+
+      // Роботу ще не розпочато, а клієнт дозволив передачу —
+      // спершу пропонуємо її, бо відмова остаточна.
+      if (
+        req &&
+        ["new", "processing", "estimate"].includes(req.status) &&
+        canOfferTransfer(req)
+      ) {
+        const { text, buttons } = buildCancelScreen(req);
+
+        await editMessageText(env, chatId, messageId, text, buttons);
+        await answerCallbackQuery(env, cq.id, "");
+
+        return json(
+          { ok: true },
+          headers
+        );
+      }
+    }
+
     return handleTelegramStatusUpdate(
       env,
       headers,
       requestCode,
       newStatus,
+      cq.id,
+      chatId,
+      messageId,
+      workerOrigin
+    );
+  }
+
+  if (data.startsWith("cancel_now:")) {
+    return handleTelegramStatusUpdate(
+      env,
+      headers,
+      data.slice(11),
+      "cancelled",
       cq.id,
       chatId,
       messageId,
@@ -2520,7 +2623,7 @@ async function handleTelegramStatusUpdate(
     )
   );
 
-  buttons.unshift(...buildReplyRows(req, env));
+  buttons.unshift(...buildReplyRows(req));
 
   if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
     buttons.push([{
@@ -2716,7 +2819,7 @@ async function handleTransferToJobs(
     )
   );
 
-  buttons.unshift(...buildReplyRows(req, env));
+  buttons.unshift(...buildReplyRows(req));
 
   buttons.push([{
     text: "ℹ️ Деталі",
