@@ -17,6 +17,7 @@ import {
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
+import { buildReplyRows } from "../lib/reply-link.js";
 import {
   banMasterFromJobsGroup,
   unbanMasterFromJobsGroup,
@@ -316,6 +317,8 @@ async function showRequestCard(
       env
     )
   );
+
+  buttons.unshift(...buildReplyRows(req, env));
 
   if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
     buttons.push([{
@@ -1147,6 +1150,17 @@ export async function handleCreateRequest(request, env, headers) {
       env
     )
   );
+
+  buttons.unshift(...buildReplyRows({
+    request_code: requestCode,
+    status: "new",
+    name,
+    phone: normalizedPhone,
+    location,
+    address,
+    notes,
+    request_details: requestDetails,
+  }, env));
 
   if (requestDetails) {
     let parsedRequestDetails = null;
@@ -2504,6 +2518,8 @@ async function handleTelegramStatusUpdate(
     )
   );
 
+  buttons.unshift(...buildReplyRows(req, env));
+
   if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
     buttons.push([{
       text: "🤝 Передати майстрам",
@@ -2696,6 +2712,8 @@ async function handleTransferToJobs(
       env
     )
   );
+
+  buttons.unshift(...buildReplyRows(req, env));
 
   buttons.push([{
     text: "ℹ️ Деталі",
