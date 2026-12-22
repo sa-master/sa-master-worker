@@ -7,7 +7,7 @@ import { sendTelegram } from "../lib/telegram.js";
  * Якщо в Worker задано NEW_JOBS_URL і BRIDGE_SECRET, заявка передається
  * в новий бот. Якщо хоч одного з них немає, працює старий Jobs, як раніше.
  */
-export async function publishRequestToJobs(env, request) {
+export async function publishRequestToJobs(env, request, reason = "віддано майстрам") {
   if (!env.NEW_JOBS_URL || !env.BRIDGE_SECRET) {
     return publishToOldJobs(env, request);
   }
@@ -76,6 +76,7 @@ export async function publishRequestToJobs(env, request) {
         notes: req.notes,
         request_details: details,
         decided: true, // рішення вже прийнято тут: одразу майстрам
+        reason,
       }),
       signal: controller.signal,
     });

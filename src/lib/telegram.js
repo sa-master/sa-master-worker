@@ -41,6 +41,14 @@ export async function editMessageText(env, chatId, messageId, text, inlineKeyboa
   return callTelegram(env, "editMessageText", payload);
 }
 
+/* Старші за 48 годин Telegram видаляти не дає: такі стискаємо до короткого рядка. */
+export async function removeMessage(env, chatId, messageId) {
+  const res = await callTelegram(env, "deleteMessage", { chat_id: chatId, message_id: messageId });
+  if (!res.ok && !/not found/i.test(res.description || "")) {
+    await editMessageText(env, chatId, messageId, "▫️ Неактуально");
+  }
+}
+
 export async function answerCallbackQuery(env, callbackQueryId, text, showAlert = false) {
   return callTelegram(env, "answerCallbackQuery", {
     callback_query_id: callbackQueryId, text: text || "", show_alert: !!showAlert,

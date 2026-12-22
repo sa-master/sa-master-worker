@@ -1,7 +1,9 @@
-import { callTelegram, sendMessageWithButtons, editMessageText, answerCallbackQuery } from "../lib/telegram.js";
+import { callTelegram, removeMessage, answerCallbackQuery } from "../lib/telegram.js";
 import { replyText } from "../lib/reply.js";
+import { statusLabel } from "../lib/statuses.js";
 import { canOfferTransfer } from "../lib/transfer.js";
 import { publishRequestToJobs } from "./bridge.js";
+import { dropCard, pushCard, refreshCard } from "./request-card.js";
 
 /* Переписка з клієнтом через бота + нагадування про заявки без відповіді.
  *
@@ -9,13 +11,13 @@ import { publishRequestToJobs } from "./bridge.js";
  * і його чат прив'язується до заявки. Повідомлення клієнтів і власника
  * сюди пересилає sa-master-bot (він тримає webhook бота).
  *
- * Власник відповідає кнопкою або звичайною «відповіддю» на повідомлення,
- * що починається з 💬 чи ✉️ і коду заявки: за цим кодом знаємо, кому писати.
+ * Власник відповідає кнопкою або звичайною «відповіддю» на картку заявки
+ * (request-card.js): за кодом у першому рядку знаємо, кому писати.
  * Той самий вираз є в sa-master-bot (CLIENT_CHAT_RE), міняти разом.
  */
 
 const BOT_USERNAME = "sa_master_pro_bot";
-const CLIENT_CHAT_RE = /^(?:💬|✉️) (SM-R-\d{4}-\d+)/;
+const CLIENT_CHAT_RE = /^\S+ (SM-R-\d{4}-\d+) · /;
 const LINK_TTL_DAYS = 30;
 
 const REMIND_FROM_HOUR = 8; // за Києвом
@@ -28,7 +30,7 @@ const URGENT_TRANSFER_MINUTES = 30;
 
 let tableReady = false;
 
-async function ensureTable(env) {
+export async function ensureTable(env) {
   if (tableReady) return;
   await env.DB.prepare(`
     CREATE TABLE IF NOT EXISTS request_chats (
@@ -40,14 +42,18 @@ async function ensureTable(env) {
       reminders INTEGER NOT NULL DEFAULT 0,
       reminded_at TEXT,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-      transfer_due_at TEXT
+      transfer_due_at TEXT,
+      card_message_id INTEGER,
+      prompt_message_id INTEGER
     )
   `).run();
-  try {
-    // таблиця могла з'явитися раніше за цю колонку
-    await env.DB.prepare("ALTER TABLE request_chats ADD COLUMN transfer_due_at TEXT").run();
-  } catch (err) {
-    if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+  // таблиця могла з'явитися раніше за ці колонки
+  for (const column of ["transfer_due_at TEXT", "card_message_id INTEGER", "prompt_message_id INTEGER"]) {
+    try {
+      await env.DB.prepare(`ALTER TABLE request_chats ADD COLUMN ${column}`).run();
+    } catch (err) {
+      if (!/duplicate column/i.test(String(err?.message || err))) throw err;
+    }
   }
   tableReady = true;
 }
@@ -66,7 +72,7 @@ async function logChat(env, req, author, text) {
     `).bind(
       req.object_id || null,
       req.id,
-      `${author === "client" ? "Клієнт" : "Ви"}: ${cut(text, 100)}`,
+      `${author === "client" ? "Клієнт" : "Ви"}: ${cut(text, 300)}`,
       author === "client" ? "client" : "system"
     ).run();
   } catch (err) {
@@ -128,12 +134,7 @@ export async function markAnswered(env, requestId) {
  * Клієнт → власник
  * ========================================================= */
 
-const writeButton = (req) => [[{
-  text: "✍️ Відповісти",
-  callback_data: `chat_write:${req.request_code}`,
-}]];
-
-async function linkClient(env, msg, token) {
+async function linkClient(env, msg, token, origin) {
   const say = (text) => callTelegram(env, "sendMessage", { chat_id: msg.chat.id, text });
 
   await ensureTable(env);
@@ -173,22 +174,16 @@ async function linkClient(env, msg, token) {
     "Якщо хочете щось додати, напишіть або надішліть фото в цей чат."
   );
 
-  if (!chat.client_tg_id) {
-    await sendMessageWithButtons(
-      env,
-      `💬 ${req.request_code} · ${req.name || "Клієнт"}\nКлієнт відкрив чат у боті. Тепер можна писати йому звідси.`,
-      writeButton(req)
-    );
-  }
+  if (!chat.client_tg_id) await refreshCard(env, req.id, origin);
 }
 
 /* Повертає true, якщо повідомлення належить до чату із заявкою. */
-export async function handleClientMessage(env, msg) {
+export async function handleClientMessage(env, msg, origin) {
   if (!msg?.from?.id || msg.chat?.type !== "private") return false;
 
   const start = String(msg.text || "").match(/^\/start req_([0-9a-f]{32})$/);
   if (start) {
-    await linkClient(env, msg, start[1]);
+    await linkClient(env, msg, start[1], origin);
     return true;
   }
 
@@ -207,29 +202,21 @@ export async function handleClientMessage(env, msg) {
   `).bind(String(msg.from.id)).first();
   if (!req) return false;
 
-  const header = `💬 ${req.request_code} · ${req.name || "Клієнт"}`;
-  const sent = await sendMessageWithButtons(
-    env,
-    msg.text ? `${header}\n${cut(msg.text, 3500)}` : `${header}\nНадсилає вам файл або фото:`,
-    writeButton(req)
-  );
-
-  let ok = sent.ok;
-  if (ok && !msg.text) {
+  // Фото й файли йдуть окремим повідомленням над карткою
+  if (!msg.text) {
     const copied = await callTelegram(env, "copyMessage", {
       chat_id: env.CHAT_ID,
       from_chat_id: msg.chat.id,
       message_id: msg.message_id,
+      disable_notification: true,
     });
-    ok = copied.ok;
-  }
-
-  if (!ok) {
-    await callTelegram(env, "sendMessage", {
-      chat_id: msg.chat.id,
-      text: "Не вдалося передати повідомлення. Спробуйте, будь ласка, ще раз.",
-    });
-    return true;
+    if (!copied.ok) {
+      await callTelegram(env, "sendMessage", {
+        chat_id: msg.chat.id,
+        text: "Не вдалося передати повідомлення. Спробуйте, будь ласка, ще раз.",
+      });
+      return true;
+    }
   }
 
   await env.DB.prepare(`
@@ -240,6 +227,7 @@ export async function handleClientMessage(env, msg) {
     WHERE request_id = ?
   `).bind(req.id).run();
   await logChat(env, req, "client", msg.text || msg.caption || "файл або фото");
+  await pushCard(env, req.id, origin, { icon: "💬", text: `${req.name || "Клієнт"} пише` });
 
   return true;
 }
@@ -273,7 +261,7 @@ async function deliver(env, req, text, send) {
 }
 
 /* Власник відповів на повідомлення з кодом заявки. */
-export async function handleOwnerReply(env, msg) {
+export async function handleOwnerReply(env, msg, origin) {
   const code = String(msg.reply_to_message?.text || "").match(CLIENT_CHAT_RE)?.[1];
   if (!code || !msg.reply_to_message.from?.is_bot) return false;
 
@@ -289,16 +277,32 @@ export async function handleOwnerReply(env, msg) {
     })
   );
 
-  await callTelegram(env, "sendMessage", {
-    chat_id: msg.chat.id,
-    text: ok ? `✅ Надіслано · ${req.name || code}` : NOT_DELIVERED,
-    reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true },
-  });
+  if (!ok) {
+    await callTelegram(env, "sendMessage", {
+      chat_id: msg.chat.id,
+      text: req && !(await getRequestChat(env, req.id))?.client_tg_id
+        ? `Клієнт не відкрив чат у боті. Напишіть йому в месенджер або подзвоніть: ${req.phone || "—"}`
+        : NOT_DELIVERED,
+      reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true },
+    });
+    return true;
+  }
+
+  // Прибираємо підказку й сам текст: він уже є в картці
+  const prompt = (await getRequestChat(env, req.id))?.prompt_message_id;
+  if (prompt) {
+    await env.DB.prepare(`
+      UPDATE request_chats SET prompt_message_id = NULL WHERE request_id = ?
+    `).bind(req.id).run();
+    await removeMessage(env, msg.chat.id, prompt);
+  }
+  if (msg.text) await removeMessage(env, msg.chat.id, msg.message_id);
+  await pushCard(env, req.id, origin, { icon: "✅", text: "надіслано клієнту" }, true);
   return true;
 }
 
 /* Кнопки чату. Повертає true, якщо кнопка звідси. */
-export async function handleChatCallback(env, cq) {
+export async function handleChatCallback(env, cq, origin) {
   const [action, code, template] = String(cq.data || "").split(":");
   if (!["chat_write", "chat_send", "chat_answered"].includes(action)) return false;
 
@@ -311,21 +315,26 @@ export async function handleChatCallback(env, cq) {
     return true;
   }
 
-  const back = [[{ text: "⬅️ До заявки", callback_data: `request_open:${code}` }]];
-
   if (action === "chat_answered") {
     await markAnswered(env, req.id);
-    await editMessageText(env, chatId, messageId, `✅ ${code} · ${req.name || "Клієнт"}\nПозначено, що ви відповіли. Нагадувань не буде.`, back);
-    await answerCallbackQuery(env, cq.id, "");
+    await refreshCard(env, req.id, origin, messageId);
+    await answerCallbackQuery(env, cq.id, "Нагадувань не буде");
     return true;
   }
 
   if (action === "chat_write") {
-    await callTelegram(env, "sendMessage", {
+    const previous = (await getRequestChat(env, req.id))?.prompt_message_id;
+    const prompt = await callTelegram(env, "sendMessage", {
       chat_id: chatId,
       text: `✉️ ${code} · ${req.name || "Клієнт"}\nНапишіть повідомлення для клієнта. Можна додати фото.`,
       reply_markup: { force_reply: true, input_field_placeholder: "Повідомлення клієнту" },
     });
+    if (prompt.ok) {
+      await env.DB.prepare(`
+        UPDATE request_chats SET prompt_message_id = ? WHERE request_id = ?
+      `).bind(prompt.result.message_id, req.id).run();
+      if (previous) await removeMessage(env, chatId, previous);
+    }
     await answerCallbackQuery(env, cq.id, "");
     return true;
   }
@@ -336,9 +345,7 @@ export async function handleChatCallback(env, cq) {
   const ok = await deliver(env, req, draft, (to) =>
     callTelegram(env, "sendMessage", { chat_id: to, text: draft }));
 
-  if (ok) {
-    await editMessageText(env, chatId, messageId, `✅ НАДІСЛАНО · ${code} · ${req.name || "Клієнт"}\n\n${draft}`, back);
-  }
+  if (ok) await refreshCard(env, req.id, origin, messageId);
   await answerCallbackQuery(env, cq.id, ok ? "Надіслано" : NOT_DELIVERED, !ok);
   return true;
 }
@@ -382,7 +389,7 @@ export function transferDueAt(timing, now = new Date()) {
 }
 
 /* Власник не відреагував вчасно, а клієнт дозволив передачу: віддаємо майстрам. */
-export async function runAutoTransfer(env) {
+export async function runAutoTransfer(env, origin) {
   await ensureTable(env);
   const rows = (await env.DB.prepare(`
     SELECT r.*
@@ -405,7 +412,7 @@ export async function runAutoTransfer(env) {
     `).bind(req.id).run();
     if (!claim.meta?.changes || !canOfferTransfer(req)) continue;
 
-    const result = await publishRequestToJobs(env, req);
+    const result = await publishRequestToJobs(env, req, "віддано майстрам, бо минув час");
     if (!result.ok) continue;
     moved++;
 
@@ -418,15 +425,9 @@ export async function runAutoTransfer(env) {
     } catch (err) {
       console.error("Auto transfer log failed:", err);
     }
-    await callTelegram(env, "sendMessage", {
-      chat_id: env.CHAT_ID,
-      disable_notification: true,
-      text: `📤 Заявку ${req.request_code} · ${req.name || "Клієнт"} віддано майстрам, бо минув час на рішення.` +
-        (result.new_request_id ? ` Тепер це заявка №${result.new_request_id}.` : ""),
-      ...(result.new_request_id
-        ? { reply_markup: { inline_keyboard: [[{ text: "✅ Беру собі", callback_data: `ap:take:${result.new_request_id}` }]] } }
-        : {}),
-    });
+    // У новому боті заявка отримує свою картку з номером, ця вже зайва
+    if (result.new_request_id) await dropCard(env, req.id);
+    else await pushCard(env, req.id, origin, { icon: "📤", text: "віддано майстрам, бо минув час" }, true);
   }
   return moved;
 }
@@ -447,6 +448,28 @@ export async function listPending(env) {
   return rows.map((r) => ({ code: r.code, name: cut(r.name || "Клієнт", 40) }));
 }
 
+/* Для спільного списку заявок у sa-master-bot. Передані майстрам активні
+ * заявки там уже є під своїм номером, тож тут лише ті, де клієнт щось написав. */
+export async function listRequests(env, closed) {
+  await ensureTable(env);
+  const rows = (await env.DB.prepare(`
+    SELECT r.request_code AS code, r.name, r.status, c.waiting_since
+    FROM requests r
+    LEFT JOIN request_chats c ON c.request_id = r.id
+    WHERE ${closed
+      ? "r.status IN ('completed', 'cancelled')"
+      : "r.status NOT IN ('completed', 'cancelled') AND (COALESCE(r.transferred_to_jobs, 0) = 0 OR c.waiting_since IS NOT NULL)"}
+    ORDER BY r.id DESC
+    LIMIT 20
+  `).all()).results || [];
+  return rows.map((r) => ({
+    code: r.code,
+    name: cut(r.name || "Клієнт", 40),
+    icon: closed ? "✔️" : r.waiting_since ? "💬" : "🏠",
+    label: !closed && r.waiting_since ? "чекає на відповідь" : statusLabel(r.status).toLowerCase(),
+  }));
+}
+
 /* Службове повідомлення клієнту (майстра знайдено тощо). true = доставлено. */
 export async function notifyClient(env, { code, text } = {}) {
   const req = code && text ? await requestByCode(env, code) : null;
@@ -462,7 +485,7 @@ function waitingLabel(minutes) {
   return hours < 48 ? `${hours} год` : `${Math.floor(hours / 24)} дн`;
 }
 
-export async function runReminders(env, hour = kyivHour()) {
+export async function runReminders(env, origin, hour = kyivHour()) {
   if (hour < REMIND_FROM_HOUR || hour >= REMIND_TO_HOUR) return 0;
   await ensureTable(env);
 
@@ -472,7 +495,7 @@ export async function runReminders(env, hour = kyivHour()) {
   // і тільки коли передати майстрам не можна.
   const rows = (await env.DB.prepare(`
     SELECT
-      r.id, r.request_code, r.name,
+      r.id,
       COALESCE(r.timing, '') = 'Якнайшвидше' AS urgent,
       CAST((julianday('now') - julianday(c.waiting_since)) * 1440 AS INTEGER) AS minutes,
       c.transfer_due_at
@@ -492,31 +515,24 @@ export async function runReminders(env, hour = kyivHour()) {
         ))
       )
     ORDER BY c.waiting_since
-    LIMIT 10
+    LIMIT 3
   `).all()).results || [];
-  if (!rows.length) return 0;
 
-  const sent = await sendMessageWithButtons(
-    env,
-    [
-      "⏰ ЧЕКАЮТЬ НА ВІДПОВІДЬ",
-      "",
-      ...rows.map((r) => `${r.urgent ? "🔥 Термінова:" : "•"} ${r.name || "Клієнт"} · ${r.request_code} · ${waitingLabel(r.minutes)}` +
-        (r.transfer_due_at ? `, о ${kyivClock(new Date(`${r.transfer_due_at.replace(" ", "T")}Z`))} віддам майстрам` : "")),
-      "",
-      "Якщо вже відповіли телефоном чи в месенджері, відкрийте заявку й натисніть «✅ Вже відповів».",
-    ].join("\n"),
-    rows.map((r) => [{
-      text: `${r.name || "Клієнт"} · ${r.request_code}`,
-      callback_data: `request_open:${r.request_code}`,
-    }])
-  );
-  if (!sent.ok) return 0;
-
-  await env.DB.batch(rows.map((r) => env.DB.prepare(`
-    UPDATE request_chats
-    SET reminders = reminders + 1, reminded_at = CURRENT_TIMESTAMP
-    WHERE request_id = ?
-  `).bind(r.id)));
-  return rows.length;
+  let reminded = 0;
+  for (const row of rows) {
+    const sent = await pushCard(env, row.id, origin, {
+      icon: row.urgent ? "🔥" : "⏰",
+      text: row.transfer_due_at
+        ? `о ${kyivClock(new Date(`${row.transfer_due_at.replace(" ", "T")}Z`))} віддам майстрам`
+        : `${row.urgent ? "термінова, " : ""}чекає на відповідь ${waitingLabel(row.minutes)}`,
+    });
+    if (!sent.ok) continue;
+    reminded++;
+    await env.DB.prepare(`
+      UPDATE request_chats
+      SET reminders = reminders + 1, reminded_at = CURRENT_TIMESTAMP
+      WHERE request_id = ?
+    `).bind(row.id).run();
+  }
+  return reminded;
 }
