@@ -1,3 +1,5 @@
+import { clientText } from "./client-text.js";
+
 /* Кнопка «Відповісти» у заявці (лише для власника).
  *
  * Відкриває sa-master.pro/reply.html з готовим текстом для клієнта.
@@ -24,17 +26,6 @@ function toBase64Url(text) {
     .replace(/=+$/, "");
 }
 
-function workDescription(req) {
-  try {
-    const details = typeof req.request_details === "string"
-      ? JSON.parse(req.request_details)
-      : req.request_details;
-    return details?.work_description || req.notes || "";
-  } catch {
-    return req.notes || "";
-  }
-}
-
 export function replyUrl(req, env) {
   if (!req?.phone || !env.CALCULATOR_URL) return "";
 
@@ -44,7 +35,7 @@ export function replyUrl(req, env) {
     p: req.phone,
     l: cut(req.location, 80),
     a: cut(req.address, 80),
-    d: cut(workDescription(req), 250),
+    d: cut(clientText(req), 250),
   };
 
   const url = new URL("/reply.html", env.CALCULATOR_URL);
