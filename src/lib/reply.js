@@ -67,6 +67,13 @@ const transferButton = (req) => ({
   callback_data: `transfer_to_jobs:${req.request_code}`,
 });
 
+/* Поки заявка чекає відповіді, власник може позначити, що вже відповів
+ * телефоном чи в месенджері: тоді бот не нагадуватиме. */
+export function answeredRows(req, chat) {
+  if (!chat?.waiting_since || CLOSED_STATUSES.includes(req.status)) return [];
+  return [[{ text: "✅ Вже відповів", callback_data: `chat_answered:${req.request_code}` }]];
+}
+
 /* Якщо клієнт обрав месенджер на сайті — показуємо лише його,
  * інакше всі: дізнатися за номером, де є клієнт, бот не може. */
 function messengerButtons(req, phone, draft, env) {
@@ -87,8 +94,9 @@ function messengerButtons(req, phone, draft, env) {
 }
 
 /* Екран відповіді: { text, buttons }.
- * canTransfer — клієнт дозволив передачу і заявку ще не передано. */
-export function buildReplyScreen(req, rawIndex, env, canTransfer = false) {
+ * canTransfer — клієнт дозволив передачу і заявку ще не передано.
+ * chat — рядок request_chats: чи відкрив клієнт чат у боті і чи чекає відповіді. */
+export function buildReplyScreen(req, rawIndex, env, canTransfer = false, chat = null) {
   const index = TEMPLATES[rawIndex] ? Number(rawIndex) : 0;
   const draft = replyText(req, index, canTransfer);
   const written = clientText(req);
@@ -105,7 +113,9 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false) {
     "",
     draft,
     "",
-    "Оберіть, куди надіслати. Перед надсиланням текст можна змінити.",
+    chat?.client_tg_id
+      ? "Клієнт на зв'язку в боті. Надішліть цей текст або напишіть свій."
+      : "Оберіть, куди надіслати. Перед надсиланням текст можна змінити.",
   ].filter((line) => line !== null).join("\n");
 
   const choices = TEMPLATES.map((template, i) => ({
@@ -118,8 +128,16 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false) {
     buttons: [
       choices.slice(0, 2),
       choices.slice(2),
-      messengerButtons(req, phone, draft, env),
-      [{ text: "📋 Скопіювати текст", copy_text: { text: draft } }],
+      ...(chat?.client_tg_id
+        ? [
+            [{ text: "📨 Надіслати цей текст", callback_data: `chat_send:${req.request_code}:${index}` }],
+            [{ text: "✏️ Написати свій", callback_data: `chat_write:${req.request_code}` }],
+          ]
+        : [
+            messengerButtons(req, phone, draft, env),
+            [{ text: "📋 Скопіювати текст", copy_text: { text: draft } }],
+          ]),
+      ...answeredRows(req, chat),
       ...(TEMPLATES[index].refusal && canTransfer ? [[transferButton(req)]] : []),
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
     ],

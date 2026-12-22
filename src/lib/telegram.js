@@ -4,7 +4,7 @@ function apiUrl(env, method) {
   return `${TELEGRAM_API}/bot${env.BOT_TOKEN}/${method}`;
 }
 
-async function callTelegram(env, method, payload) {
+export async function callTelegram(env, method, payload) {
   if (!env.BOT_TOKEN) return { ok: false, description: "BOT_TOKEN не встановлено" };
   try {
     const res = await fetch(apiUrl(env, method), {
