@@ -22,5 +22,7 @@ CREATE TABLE IF NOT EXISTS request_chats (
   reminders INTEGER NOT NULL DEFAULT 0,
   reminded_at TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  transfer_due_at TEXT
+  transfer_due_at TEXT,
+  card_message_id INTEGER,
+  prompt_message_id INTEGER
 );

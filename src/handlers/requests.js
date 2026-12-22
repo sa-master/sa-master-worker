@@ -17,7 +17,7 @@ import {
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
-import { answeredRows, buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
+import { buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
 import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
 import { canOfferTransfer, requestAllowsMasterTransfer } from "../lib/transfer.js";
 import {
@@ -31,7 +31,9 @@ import {
   runAutoTransfer,
   listPending,
   notifyClient,
+  listRequests,
 } from "./client-chat.js";
+import { calculatorUrl, dropCard, refreshCard, trackCard } from "./request-card.js";
 import {
   banMasterFromJobsGroup,
   unbanMasterFromJobsGroup,
@@ -293,62 +295,7 @@ async function showRequestCard(
     return;
   }
 
-  const chat = await getRequestChat(env, req.id);
-
-  const text = [
-    `🏠 ЗАЯВКА ${req.request_code}`,
-    "",
-    `👤 ${req.name || "—"}`,
-    `📞 ${req.phone || "—"}`,
-    contactChannelLine(req),
-    `🔧 ${req.type_label || req.type || "—"}`,
-    `📍 ${req.location || "—"}`,
-    req.project ? `📐 Дизайн-проєкт: ${req.project}` : null,
-    req.timing ? `🗓 Початок: ${req.timing}` : null,
-    req.consultation_date
-      ? `📅 Консультація: ${req.consultation_date}`
-      : null,
-    `📊 Статус: ${statusLabel(req.status)}`,
-    clientTextLine(req),
-    chat?.client_tg_id ? "💬 Клієнт на зв'язку в боті" : null,
-  ].filter(Boolean).join("\n");
-
-  const buttons = buildStatusButtons(
-    req.request_code,
-    req.status,
-    calculatorUrl(
-      req.request_code,
-      req.estimate_token,
-      workerOrigin,
-      env
-    )
-  );
-
-  buttons.unshift(...buildReplyRows(req), ...answeredRows(req, chat));
-
-  if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
-    buttons.push([{
-      text: "🤝 Передати майстрам",
-      callback_data: `transfer_to_jobs:${req.request_code}`,
-    }]);
-  }
-
-  buttons.push([{
-    text: "ℹ️ Деталі",
-    callback_data: `details:${req.request_code}`,
-  }]);
-
-  buttons.push([
-    { text: "📋 До заявок", callback_data: "requests_list" },
-  ]);
-
-  await editMessageText(
-    env,
-    chatId,
-    messageId,
-    text,
-    buttons
-  );
+  await refreshCard(env, req.id, workerOrigin, messageId);
 
   await answerCallbackQuery(env, callbackId, "");
 }
@@ -923,23 +870,6 @@ async function deleteMasterPermanently(
  * Посилання на калькулятор
  * ========================================================= */
 
-function calculatorUrl(
-  requestCode,
-  token,
-  workerOrigin,
-  env
-) {
-  if (!token || !env.CALCULATOR_URL) return "";
-
-  const url = new URL(env.CALCULATOR_URL);
-
-  url.searchParams.set("request", requestCode);
-  url.searchParams.set("token", token);
-  url.searchParams.set("api", workerOrigin);
-
-  return url.toString();
-}
-
 /* =========================================================
  * POST / — створення заявки
  * ========================================================= */
@@ -1173,8 +1103,8 @@ export async function handleCreateRequest(request, env, headers) {
       : null;
 
   const text = [
-    "🏠 НОВА ЗАЯВКА",
-    `🆔 ${requestCode}`,
+    `🏠 ${requestCode} · НОВА ЗАЯВКА`,
+    "",
     `👤 Ім'я: ${name}`,
     `📞 Телефон: ${normalizedPhone}`,
     contactChannelLine({ request_details: requestDetails }),
@@ -1233,7 +1163,9 @@ export async function handleCreateRequest(request, env, headers) {
 
   const tg = await sendMessageWithButtons(env, text, buttons);
 
-  if (!tg.ok) {
+  if (tg.ok) {
+    await trackCard(env, requestId, tg.result?.message_id);
+  } else {
     console.error("Telegram send failed:", tg.description || tg);
   }
 
@@ -1831,12 +1763,18 @@ export async function handleTelegramWebhook(
   }
 
   // Викликає sa-master-bot за розкладом
+  const origin = new URL(request.url).origin;
+
+  if (update.sa_list) {
+    return json({ ok: true, items: await listRequests(env, update.sa_list === "closed") }, headers);
+  }
+
   if (update.sa_cron === "reminders") {
     return json(
       {
         ok: true,
-        transferred: await runAutoTransfer(env),
-        reminded: await runReminders(env),
+        transferred: await runAutoTransfer(env, origin),
+        reminded: await runReminders(env, origin),
       },
       headers
     );
@@ -1875,12 +1813,12 @@ export async function handleTelegramWebhook(
     ) {
       // handled = false: sa-master-bot обробить повідомлення сам
       return json(
-        { ok: true, handled: await handleClientMessage(env, msg) },
+        { ok: true, handled: await handleClientMessage(env, msg, origin) },
         headers
       );
     }
 
-    if (await handleOwnerReply(env, msg)) {
+    if (await handleOwnerReply(env, msg, origin)) {
       return json(
         { ok: true, handled: true },
         headers
@@ -2059,7 +1997,7 @@ export async function handleTelegramWebhook(
     );
   }
 
-  if (await handleChatCallback(env, cq)) {
+  if (await handleChatCallback(env, cq, origin)) {
     return json(
       { ok: true },
       headers
@@ -2636,71 +2574,8 @@ async function handleTelegramStatusUpdate(
   }
 
 
-  const req = await env.DB.prepare(`
-    SELECT *
-    FROM requests
-    WHERE id = ?
-    LIMIT 1
-  `).bind(current.id).first();
-
   await markAnswered(env, current.id);
-
-  const text = [
-    `🏠 ЗАЯВКА ${req.request_code}`,
-    "",
-    `👤 ${req.name || "—"}`,
-    `📞 ${req.phone || "—"}`,
-    `🔧 ${req.type_label || req.type || "—"}`,
-    `📍 ${req.location || "—"}`,
-    clientTextLine(req),
-    `📊 Статус: ${newLabel}`,
-    `🕐 Оновлено: ${new Date().toLocaleString(
-      "uk-UA",
-      { timeZone: "Europe/Kyiv" }
-    )}`,
-  ].filter((line) => line !== null).join("\n");
-
-  const buttons = buildStatusButtons(
-    req.request_code,
-    newStatus,
-    calculatorUrl(
-      req.request_code,
-      req.estimate_token,
-      workerOrigin,
-      env
-    )
-  );
-
-  buttons.unshift(...buildReplyRows(req));
-
-  if (!req.transferred_to_jobs && requestAllowsMasterTransfer(req)) {
-    buttons.push([{
-      text: "🤝 Передати майстрам",
-      callback_data:
-        `transfer_to_jobs:${req.request_code}`,
-    }]);
-  }
-
-  buttons.push([{
-    text: "ℹ️ Деталі",
-    callback_data:
-      `details:${req.request_code}`,
-  }]);
-
-  buttons.push([
-    {
-      text: "📋 До заявок",
-      callback_data: "requests_list",
-    },
-  ]);
-
-  await editMessageText(
-    env,
-    chatId,
-    messageId,
-    text,
-    buttons
-  );
+  await refreshCard(env, current.id, workerOrigin, messageId);
 
   await answerCallbackQuery(
     env,
@@ -2842,60 +2717,19 @@ async function handleTransferToJobs(
 
   await markAnswered(env, req.id);
 
-  const updatedText = [
-    `🏠 ЗАЯВКА ${req.request_code}`,
-    "",
-    `👤 ${req.name || "—"}`,
-    `📞 ${req.phone || "—"}`,
-    `🔧 ${req.type_label || req.type || "—"}`,
-    `📍 ${req.location || "—"}`,
-    clientTextLine(req),
-    `📊 Статус: ${statusLabel(req.status)}`,
-    "🤝 Передано в канал майстрів",
-    `🕐 ${new Date().toLocaleString(
-      "uk-UA",
-      { timeZone: "Europe/Kyiv" }
-    )}`,
-  ].filter((line) => line !== null).join("\n");
-
-  const buttons = buildStatusButtons(
-    req.request_code,
-    req.status,
-    calculatorUrl(
-      req.request_code,
-      req.estimate_token,
-      workerOrigin,
-      env
-    )
-  );
-
-  buttons.unshift(...buildReplyRows(req));
-
-  buttons.push([{
-    text: "ℹ️ Деталі",
-    callback_data:
-      `details:${req.request_code}`,
-  }]);
-
-  buttons.push([
-    {
-      text: "📋 До заявок",
-      callback_data: "requests_list",
-    },
-  ]);
-
-  await editMessageText(
-    env,
-    chatId,
-    messageId,
-    updatedText,
-    buttons
-  );
+  if (result.new_request_id) {
+    // У новому боті заявка отримала свою картку з номером, ця вже зайва
+    const tracked = (await getRequestChat(env, req.id))?.card_message_id;
+    await dropCard(env, req.id);
+    if (messageId !== tracked) await deleteTelegramMessage(env, chatId, messageId);
+  } else {
+    await refreshCard(env, req.id, workerOrigin, messageId);
+  }
 
   await answerCallbackQuery(
     env,
     cq.id,
-    "✅ Передано в канал майстрів"
+    "✅ Передано майстрам"
   );
 
   return json(
