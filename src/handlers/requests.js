@@ -18,7 +18,7 @@ import {
   formatRequestText,
 } from "../lib/telegram-buttons.js";
 import { buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
-import { clientTextLine } from "../lib/client-text.js";
+import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
 import {
   banMasterFromJobsGroup,
   unbanMasterFromJobsGroup,
@@ -301,6 +301,7 @@ async function showRequestCard(
     "",
     `👤 ${req.name || "—"}`,
     `📞 ${req.phone || "—"}`,
+    contactChannelLine(req),
     `🔧 ${req.type_label || req.type || "—"}`,
     `📍 ${req.location || "—"}`,
     req.project ? `📐 Дизайн-проєкт: ${req.project}` : null,
@@ -384,6 +385,7 @@ async function showReplyScreen(
   const { text, buttons } = buildReplyScreen(
     req,
     template,
+    env,
     canOfferTransfer(req)
   );
 
@@ -1174,6 +1176,7 @@ export async function handleCreateRequest(request, env, headers) {
     `🆔 ${requestCode}`,
     `👤 Ім'я: ${name}`,
     `📞 Телефон: ${normalizedPhone}`,
+    contactChannelLine({ request_details: requestDetails }),
     `🔧 Тип: ${typeLabel}`,
     `📍 Об'єкт: ${location || "—"}`,
     address ? `🏠 Адреса: ${address}` : null,

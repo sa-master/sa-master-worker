@@ -1358,6 +1358,10 @@ function humanValue(value) {
     none: "Немає",
     apartment: "Квартира",
     house: "Будинок",
+    viber: "Viber",
+    telegram: "Telegram",
+    whatsapp: "WhatsApp",
+    call: "Подзвонити",
     complex: "Комплексний монтаж",
     separate: "Окремі роботи",
     tee: "Трійникова",
@@ -1412,6 +1416,7 @@ function buildPrivateRequestDetails(req) {
     built_in_mixers_count: "Кількість вбудованих змішувачів",
     bath_fill: "Наповнення ванни",
     question: "Питання",
+    contact_channel: "Зручний зв'язок",
     consultation_type: "Тип консультації",
   };
 

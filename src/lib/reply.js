@@ -1,4 +1,4 @@
-import { clientText } from "./client-text.js";
+import { clientText, contactChannel, contactChannelLine } from "./client-text.js";
 
 /* Відповідь клієнту із заявки (лише для власника).
  *
@@ -67,26 +67,45 @@ const transferButton = (req) => ({
   callback_data: `transfer_to_jobs:${req.request_code}`,
 });
 
+/* Якщо клієнт обрав месенджер на сайті — показуємо лише його,
+ * інакше всі: дізнатися за номером, де є клієнт, бот не може. */
+function messengerButtons(req, phone, draft, env) {
+  const encoded = encodeURIComponent(draft);
+  const all = {
+    telegram: { text: "Telegram", url: `https://t.me/+${phone}?text=${encoded}` },
+    whatsapp: { text: "WhatsApp", url: `https://wa.me/${phone}?text=${encoded}` },
+  };
+
+  if (env.CALCULATOR_URL) {
+    // Кнопки Telegram не приймають viber:// — відкриваємо через сторінку сайту
+    const url = new URL("/viber.html", env.CALCULATOR_URL).href;
+    all.viber = { text: "Viber", url: `${url}#${phone}/${encoded}` };
+  }
+
+  const chosen = all[contactChannel(req)];
+  return chosen ? [chosen] : Object.values(all);
+}
+
 /* Екран відповіді: { text, buttons }.
  * canTransfer — клієнт дозволив передачу і заявку ще не передано. */
-export function buildReplyScreen(req, rawIndex, canTransfer = false) {
+export function buildReplyScreen(req, rawIndex, env, canTransfer = false) {
   const index = TEMPLATES[rawIndex] ? Number(rawIndex) : 0;
   const draft = replyText(req, index, canTransfer);
   const written = clientText(req);
   const phone = String(req.phone || "").replace(/\D/g, "");
-  const encoded = encodeURIComponent(draft);
 
   const text = [
     `✍️ ВІДПОВІДЬ · ${req.request_code}`,
     `👤 ${req.name || "—"}`,
     `📞 ${req.phone || "—"}`,
+    contactChannelLine(req),
     written ? `📝 ${written}` : null,
     "",
     "Текст для клієнта:",
     "",
     draft,
     "",
-    "Оберіть, куди надіслати. Перед надсиланням текст можна змінити. Для Viber чи SMS скопіюйте його.",
+    "Оберіть, куди надіслати. Перед надсиланням текст можна змінити.",
   ].filter((line) => line !== null).join("\n");
 
   const choices = TEMPLATES.map((template, i) => ({
@@ -99,10 +118,7 @@ export function buildReplyScreen(req, rawIndex, canTransfer = false) {
     buttons: [
       choices.slice(0, 2),
       choices.slice(2),
-      [
-        { text: "Telegram", url: `https://t.me/+${phone}?text=${encoded}` },
-        { text: "WhatsApp", url: `https://wa.me/${phone}?text=${encoded}` },
-      ],
+      messengerButtons(req, phone, draft, env),
       [{ text: "📋 Скопіювати текст", copy_text: { text: draft } }],
       ...(TEMPLATES[index].refusal && canTransfer ? [[transferButton(req)]] : []),
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
