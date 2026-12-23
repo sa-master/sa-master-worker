@@ -1,11 +1,12 @@
 import {
+  answerCallbackQuery,
   callTelegram,
   editMessageText,
   removeMessage,
 } from "../lib/telegram.js";
-import { buildStatusButtons } from "../lib/telegram-buttons.js";
+import { buildStatusButtons, canChangeStatus } from "../lib/telegram-buttons.js";
 import { statusLabel } from "../lib/statuses.js";
-import { answeredRows, askTransferRows, buildReplyRows } from "../lib/reply.js";
+import { askTransferRows, buildReplyRows } from "../lib/reply.js";
 import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
 import { canOfferTransfer } from "../lib/transfer.js";
 import { ensureTable, getRequestChat } from "./client-chat.js";
@@ -45,6 +46,32 @@ async function chatLines(env, requestId) {
     `${row.author_type === "client" ? "💬" : "➡️"} ${row.content}`);
 }
 
+/* Під карткою лише те, що робимо найчастіше. Решта — за «Ще»,
+ * а «Вже відповів» — у «Відповісти». */
+export function cardButtons(req, calculator) {
+  const code = req.request_code;
+  return [
+    ...buildReplyRows(req),
+    ...buildStatusButtons(code, req.status, calculator),
+    ...(canOfferTransfer(req)
+      ? [[{ text: "🤝 Передати майстрам", callback_data: `transfer_to_jobs:${code}` }]]
+      : []),
+    [{ text: "⋯ Ще", callback_data: `more:${code}` }],
+  ];
+}
+
+function moreButtons(req) {
+  const code = req.request_code;
+  return [
+    [{ text: "ℹ️ Деталі", callback_data: `details:${code}` }],
+    ...askTransferRows(req),
+    ...(canChangeStatus(req.status, "cancelled")
+      ? [[{ text: "🗄 Закрити заявку", callback_data: `status:${code}:cancelled` }]]
+      : []),
+    [{ text: "⬅️ Назад", callback_data: `request_open:${code}` }],
+  ];
+}
+
 /* head: { icon, text } — якщо треба сказати щось інше, ніж статус. */
 export async function buildRequestCard(env, req, origin, head = null) {
   const code = req.request_code;
@@ -81,16 +108,7 @@ export async function buildRequestCard(env, req, origin, head = null) {
     chat?.client_tg_id ? "\nКлієнт у боті. Щоб написати йому, свайпніть це повідомлення." : null,
   ].filter((line) => line !== null).join("\n");
 
-  const buttons = [
-    ...buildReplyRows(req),
-    ...answeredRows(req, chat),
-    ...buildStatusButtons(code, req.status, calculatorUrl(code, req.estimate_token, origin, env)),
-  ];
-  if (canOfferTransfer(req)) {
-    buttons.push([{ text: "🤝 Передати майстрам", callback_data: `transfer_to_jobs:${code}` }]);
-  }
-  buttons.push(...askTransferRows(req));
-  buttons.push([{ text: "ℹ️ Деталі", callback_data: `details:${code}` }]);
+  const buttons = cardButtons(req, calculatorUrl(code, req.estimate_token, origin, env));
 
   return { text, buttons };
 }
@@ -163,4 +181,29 @@ export async function refreshCard(env, requestId, origin, pressedId = null) {
   if (pressedId && pressedId !== tracked) {
     await editMessageText(env, env.CHAT_ID, pressedId, text, [...buttons, [BACK]]);
   }
+}
+
+/* «Ще»: та сама картка, інші кнопки. Повертає true, якщо кнопка звідси. */
+export async function handleMoreCallback(env, cq, origin) {
+  const [action, code] = String(cq.data || "").split(":");
+  if (action !== "more") return false;
+
+  const req = await env.DB.prepare(`
+    SELECT * FROM requests WHERE request_code = ? LIMIT 1
+  `).bind(code).first();
+  if (!req) {
+    await answerCallbackQuery(env, cq.id, "❌ Заявку не знайдено", true);
+    return true;
+  }
+
+  const { text, buttons } = await buildRequestCard(env, req, origin);
+  await editMessageText(
+    env,
+    cq.message.chat.id,
+    cq.message.message_id,
+    text,
+    CLOSED.includes(req.status) ? buttons : moreButtons(req)
+  );
+  await answerCallbackQuery(env, cq.id, "");
+  return true;
 }
