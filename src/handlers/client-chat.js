@@ -1,5 +1,5 @@
 import { callTelegram, removeMessage, answerCallbackQuery } from "../lib/telegram.js";
-import { replyText } from "../lib/reply.js";
+import { refusalKeyboard, replyText } from "../lib/reply.js";
 import { statusLabel } from "../lib/statuses.js";
 import { canOfferTransfer } from "../lib/transfer.js";
 import { publishRequestToJobs } from "./bridge.js";
@@ -346,8 +346,12 @@ export async function handleChatCallback(env, cq, origin) {
   // Рахуємо надісланим лише той шаблон, який справді є
   const index = ["0", "1", "2", "3"].includes(template) ? Number(template) : 0;
   const draft = replyText(req, index, canOfferTransfer(req));
-  const ok = await deliver(env, req, draft, (to) =>
-    callTelegram(env, "sendMessage", { chat_id: to, text: draft }));
+  const keyboard = refusalKeyboard(req, index);
+  const ok = await deliver(env, req, draft, (to) => callTelegram(env, "sendMessage", {
+    chat_id: to,
+    text: draft,
+    ...(keyboard && { reply_markup: keyboard }),
+  }));
 
   if (ok) await refreshCard(env, req.id, origin, messageId);
   await answerCallbackQuery(env, cq.id, ok ? "Надіслано" : NOT_DELIVERED, !ok);

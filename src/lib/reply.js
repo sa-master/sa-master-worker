@@ -1,5 +1,5 @@
 import { clientText, contactChannel, contactChannelLine } from "./client-text.js";
-import { canAskTransfer } from "./transfer.js";
+import { asksInRefusal, canAskTransfer } from "./transfer.js";
 
 /* Відповідь клієнту із заявки (лише для власника).
  *
@@ -36,7 +36,9 @@ const TEMPLATES = [
   {
     label: "Відмовити",
     refusal: true,
-    body: (place, { canTransfer }) => canTransfer
+    body: (place, { canTransfer, asks }) => asks
+      ? `Дякуємо за заявку${place}. На жаль, зараз не зможемо взяти цю роботу. Показати вашу заявку іншим майстрам?`
+      : canTransfer
       ? `Дякуємо за заявку${place}. На жаль, зараз не зможемо взятися за цю роботу. Якщо ви не проти, покажемо заявку іншим майстрам, можливо, хтось із них зможе вам допомогти.`
       : `Дякуємо за заявку${place}. На жаль, зараз не зможемо взяти цю роботу. Вибачте за незручності.`,
   },
@@ -46,11 +48,26 @@ export function replyText(req, index, canTransfer = false) {
   const name = cut(String(req.name || "").trim().split(/\s+/)[0], 30);
   const place = cut(req.location, 60);
   const hello = `Доброго дня${name ? `, ${name}` : ""}! Це SA-MASTER. `;
-  const context = { hasText: Boolean(clientText(req)), canTransfer };
+  const context = { hasText: Boolean(clientText(req)), canTransfer, asks: asksInRefusal(req) };
   const build = (p) => hello + TEMPLATES[index].body(p, context);
 
   const full = build(place ? ` (${place})` : "");
   return full.length <= COPY_LIMIT ? full : build("");
+}
+
+/* Відмова з питанням про інших майстрів: клієнт у боті відповідає кнопкою. */
+export function refusalKeyboard(req, index) {
+  if (!TEMPLATES[index].refusal || !asksInRefusal(req)) return null;
+  return consentKeyboard(req, "✅ Так");
+}
+
+export function consentKeyboard(req, yes) {
+  return {
+    inline_keyboard: [[
+      { text: yes, callback_data: `consent:${req.request_code}:yes` },
+      { text: "Ні", callback_data: `consent:${req.request_code}:no` },
+    ]],
+  };
 }
 
 /* Рядок з кнопкою для картки заявки: [] якщо відповідати вже нікому. */
@@ -76,6 +93,11 @@ const askButton = (req) => ({
 export function askTransferRows(req) {
   return canAskTransfer(req) ? [[askButton(req)]] : [];
 }
+
+const agreedButton = (req) => ({
+  text: "✅ Клієнт погодився",
+  callback_data: `ask_yes:${req.request_code}`,
+});
 
 /* Номер телефону майстри не бачать: у sa-master-bot вимкнено share_client_contact. */
 export function consentText(req) {
@@ -109,7 +131,7 @@ export function buildConsentScreen(req, env, chat = null) {
             ...(phone ? [messengerButtons(req, phone, draft, env)] : []),
             [{ text: "📋 Скопіювати текст", copy_text: { text: draft } }],
           ]),
-      [{ text: "✅ Клієнт погодився", callback_data: `ask_yes:${req.request_code}` }],
+      [agreedButton(req)],
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
     ],
   };
@@ -149,6 +171,7 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false, chat =
   const draft = replyText(req, index, canTransfer);
   const written = clientText(req);
   const phone = String(req.phone || "").replace(/\D/g, "");
+  const asks = Boolean(TEMPLATES[index].refusal) && asksInRefusal(req);
 
   const text = [
     `✍️ ВІДПОВІДЬ · ${req.request_code}`,
@@ -162,8 +185,12 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false, chat =
     draft,
     "",
     chat?.client_tg_id
-      ? "Клієнт на зв'язку в боті. Надішліть цей текст або напишіть свій."
-      : "Оберіть, куди надіслати. Перед надсиланням текст можна змінити.",
+      ? asks
+        ? "Під текстом клієнт побачить кнопки «Так» і «Ні». Якщо погодиться, у вас з'явиться «Передати майстрам»."
+        : "Клієнт на зв'язку в боті. Надішліть цей текст або напишіть свій."
+      : asks
+        ? "Оберіть, куди надіслати. Коли клієнт погодиться, натисніть «Клієнт погодився»."
+        : "Оберіть, куди надіслати. Перед надсиланням текст можна змінити.",
   ].filter((line) => line !== null).join("\n");
 
   const choices = TEMPLATES.map((template, i) => ({
@@ -187,7 +214,9 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false, chat =
           ]),
       ...answeredRows(req, chat),
       ...(TEMPLATES[index].refusal && canTransfer ? [[transferButton(req)]] : []),
-      ...(TEMPLATES[index].refusal ? askTransferRows(req) : []),
+      ...(asks
+        ? [[agreedButton(req)]]
+        : TEMPLATES[index].refusal ? askTransferRows(req) : []),
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
     ],
   };

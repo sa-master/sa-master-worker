@@ -1,5 +1,5 @@
 import { answerCallbackQuery, callTelegram, editMessageText } from "../lib/telegram.js";
-import { buildConsentScreen, consentText } from "../lib/reply.js";
+import { buildConsentScreen, consentKeyboard, consentText } from "../lib/reply.js";
 import { canAskTransfer } from "../lib/transfer.js";
 import { deliver, getRequestChat, logChat, markWaiting, NOT_DELIVERED, requestByCode } from "./client-chat.js";
 import { pushCard, refreshCard } from "./request-card.js";
@@ -8,6 +8,7 @@ import { pushCard, refreshCard } from "./request-card.js";
  *
  * Власник: ask_transfer (екран), ask_send (питання клієнту в бот),
  * ask_yes (клієнт погодився телефоном чи в месенджері).
+ * Те саме питання йде й у готовій відмові (refusalKeyboard у reply.js).
  * Клієнт: consent:<код>:yes|no. Цю кнопку сюди пересилає sa-master-bot.
  * Згода лише відкриває кнопку «Передати майстрам», сама заявка нікуди не йде.
  */
@@ -63,12 +64,7 @@ export async function handleConsentCallback(env, cq, origin) {
   const ok = await deliver(env, req, draft, (to) => callTelegram(env, "sendMessage", {
     chat_id: to,
     text: draft,
-    reply_markup: {
-      inline_keyboard: [[
-        { text: "✅ Так, не проти", callback_data: `consent:${code}:yes` },
-        { text: "Ні", callback_data: `consent:${code}:no` },
-      ]],
-    },
+    reply_markup: consentKeyboard(req, "✅ Так, не проти"),
   }));
 
   if (ok) await refreshCard(env, req.id, origin, messageId);
@@ -105,10 +101,11 @@ export async function handleClientConsent(env, cq, origin) {
   }
 
   const yes = value === "yes";
+  const asked = cq.message?.text || consentText(req); // питання могло бути у відмові
   await saveConsent(env, req, value);
   await finish(yes
-    ? `${consentText(req)}\n\n✅ Ви погодилися. Якщо хтось із майстрів візьметься, напишемо вам сюди.`
-    : `${consentText(req)}\n\nВи відмовилися. Іншим майстрам заявку не показуємо.`);
+    ? `${asked}\n\n✅ Ви погодилися. Якщо хтось із майстрів візьметься, напишемо вам сюди.`
+    : `${asked}\n\nВи відмовилися. Іншим майстрам заявку не показуємо.`);
   await answerCallbackQuery(env, cq.id, "Дякуємо за відповідь");
 
   await logChat(env, req, "client", yes ? "Так, можна показати майстрам" : "Ні, майстрам не показувати");
