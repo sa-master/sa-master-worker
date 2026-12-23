@@ -17,9 +17,10 @@ import {
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
-import { buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
+import { askTransferRows, buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
 import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
 import { canOfferTransfer, requestAllowsMasterTransfer } from "../lib/transfer.js";
+import { handleClientConsent, handleConsentCallback } from "./transfer-consent.js";
 import {
   createRequestChat,
   getRequestChat,
@@ -1156,6 +1157,12 @@ export async function handleCreateRequest(request, env, headers) {
     }
   }
 
+  buttons.push(...askTransferRows({
+    request_code: requestCode,
+    status: "new",
+    request_details: requestDetails,
+  }));
+
   const chatUrl = await createRequestChat(env, requestId, {
     timing,
     request_details: requestDetails,
@@ -1898,6 +1905,10 @@ export async function handleTelegramWebhook(
 
   const cq = update.callback_query;
 
+  if (await handleClientConsent(env, cq, origin)) {
+    return json({ ok: true, handled: true }, headers);
+  }
+
   if (
     String(cq.from?.id) !==
     String(env.CHAT_ID)
@@ -1995,6 +2006,10 @@ export async function handleTelegramWebhook(
       { ok: true },
       headers
     );
+  }
+
+  if (await handleConsentCallback(env, cq, origin)) {
+    return json({ ok: true }, headers);
   }
 
   if (await handleChatCallback(env, cq, origin)) {

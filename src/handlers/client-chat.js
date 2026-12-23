@@ -64,7 +64,7 @@ function cut(value, max) {
 }
 
 /* Історія в «Деталях». Повідомлення вже доставлено, тож помилка тут не критична. */
-async function logChat(env, req, author, text) {
+export async function logChat(env, req, author, text) {
   try {
     await env.DB.prepare(`
       INSERT INTO events (object_id, request_id, event_type, content, author_type)
@@ -80,7 +80,7 @@ async function logChat(env, req, author, text) {
   }
 }
 
-const requestByCode = (env, code) => env.DB.prepare(`
+export const requestByCode = (env, code) => env.DB.prepare(`
   SELECT * FROM requests WHERE request_code = ? LIMIT 1
 `).bind(code).first();
 
@@ -128,6 +128,16 @@ export async function markAnswered(env, requestId) {
   } catch (err) {
     console.error("Mark answered failed:", err);
   }
+}
+
+export async function markWaiting(env, requestId) {
+  await env.DB.prepare(`
+    UPDATE request_chats
+    SET
+      reminders = CASE WHEN waiting_since IS NULL THEN 0 ELSE reminders END,
+      waiting_since = COALESCE(waiting_since, CURRENT_TIMESTAMP)
+    WHERE request_id = ?
+  `).bind(requestId).run();
 }
 
 /* =========================================================
@@ -219,13 +229,7 @@ export async function handleClientMessage(env, msg, origin) {
     }
   }
 
-  await env.DB.prepare(`
-    UPDATE request_chats
-    SET
-      reminders = CASE WHEN waiting_since IS NULL THEN 0 ELSE reminders END,
-      waiting_since = COALESCE(waiting_since, CURRENT_TIMESTAMP)
-    WHERE request_id = ?
-  `).bind(req.id).run();
+  await markWaiting(env, req.id);
   await logChat(env, req, "client", msg.text || msg.caption || "файл або фото");
   await pushCard(env, req.id, origin, { icon: "💬", text: `${req.name || "Клієнт"} пише` });
 
@@ -236,11 +240,11 @@ export async function handleClientMessage(env, msg, origin) {
  * Власник → клієнт
  * ========================================================= */
 
-const NOT_DELIVERED =
+export const NOT_DELIVERED =
   "❌ Не доставлено: клієнт закрив чат із ботом. Напишіть йому в месенджер або подзвоніть.";
 
 /* send(chatId) → відповідь Telegram. Повертає true, якщо доставлено. */
-async function deliver(env, req, text, send) {
+export async function deliver(env, req, text, send) {
   const chat = await getRequestChat(env, req.id);
   if (!chat?.client_tg_id) return false;
 

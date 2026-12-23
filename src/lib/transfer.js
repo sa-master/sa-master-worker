@@ -12,6 +12,12 @@ export function requestAllowsMasterTransfer(req) {
   }
 }
 
+/* Згоди ще немає, а роботу не розпочато: можна спитати клієнта. */
+export function canAskTransfer(req) {
+  return ["new", "processing", "estimate"].includes(req.status) &&
+    !req.transferred_to_jobs && !requestAllowsMasterTransfer(req);
+}
+
 export function canOfferTransfer(req) {
   return !req.transferred_to_jobs && requestAllowsMasterTransfer(req);
 }

@@ -1,4 +1,5 @@
 import { clientText, contactChannel, contactChannelLine } from "./client-text.js";
+import { canAskTransfer } from "./transfer.js";
 
 /* Відповідь клієнту із заявки (лише для власника).
  *
@@ -66,6 +67,53 @@ const transferButton = (req) => ({
   text: "🤝 Передати майстрам",
   callback_data: `transfer_to_jobs:${req.request_code}`,
 });
+
+const askButton = (req) => ({
+  text: "🤝 Спитати згоду на передачу",
+  callback_data: `ask_transfer:${req.request_code}`,
+});
+
+export function askTransferRows(req) {
+  return canAskTransfer(req) ? [[askButton(req)]] : [];
+}
+
+/* Номер телефону майстри не бачать: у sa-master-bot вимкнено share_client_contact. */
+export function consentText(req) {
+  return `Можемо показати вашу заявку ${req.request_code} іншим майстрам, можливо, хтось із них зможе взятися. ` +
+    "Ваш номер телефону їм не показуємо. Ви не проти?";
+}
+
+/* Екран «Спитати згоду»: { text, buttons }. */
+export function buildConsentScreen(req, env, chat = null) {
+  const linked = Boolean(chat?.client_tg_id);
+  const draft = linked ? consentText(req) : `Доброго дня! Це SA-MASTER. ${consentText(req)}`;
+  const phone = String(req.phone || "").replace(/\D/g, "");
+
+  return {
+    text: [
+      `🤝 ЗГОДА НА ПЕРЕДАЧУ · ${req.request_code}`,
+      `👤 ${req.name || "—"}`,
+      "",
+      "Текст для клієнта:",
+      "",
+      draft,
+      "",
+      linked
+        ? "Клієнт побачить під текстом кнопки «Так» і «Ні». Якщо погодиться, у вас з'явиться «Передати майстрам»."
+        : "Клієнт не в боті. Надішліть текст у месенджер, а коли погодиться, натисніть «Клієнт погодився».",
+    ].join("\n"),
+    buttons: [
+      ...(linked
+        ? [[{ text: "📨 Надіслати клієнту", callback_data: `ask_send:${req.request_code}` }]]
+        : [
+            ...(phone ? [messengerButtons(req, phone, draft, env)] : []),
+            [{ text: "📋 Скопіювати текст", copy_text: { text: draft } }],
+          ]),
+      [{ text: "✅ Клієнт погодився", callback_data: `ask_yes:${req.request_code}` }],
+      [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
+    ],
+  };
+}
 
 /* Поки заявка чекає відповіді, власник може позначити, що вже відповів
  * телефоном чи в месенджері: тоді бот не нагадуватиме. */
@@ -139,6 +187,7 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false, chat =
           ]),
       ...answeredRows(req, chat),
       ...(TEMPLATES[index].refusal && canTransfer ? [[transferButton(req)]] : []),
+      ...(TEMPLATES[index].refusal ? askTransferRows(req) : []),
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
     ],
   };

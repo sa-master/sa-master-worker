@@ -5,7 +5,7 @@ import {
 } from "../lib/telegram.js";
 import { buildStatusButtons } from "../lib/telegram-buttons.js";
 import { statusLabel } from "../lib/statuses.js";
-import { answeredRows, buildReplyRows } from "../lib/reply.js";
+import { answeredRows, askTransferRows, buildReplyRows } from "../lib/reply.js";
 import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
 import { canOfferTransfer } from "../lib/transfer.js";
 import { ensureTable, getRequestChat } from "./client-chat.js";
@@ -89,6 +89,7 @@ export async function buildRequestCard(env, req, origin, head = null) {
   if (canOfferTransfer(req)) {
     buttons.push([{ text: "🤝 Передати майстрам", callback_data: `transfer_to_jobs:${code}` }]);
   }
+  buttons.push(...askTransferRows(req));
   buttons.push([{ text: "ℹ️ Деталі", callback_data: `details:${code}` }]);
 
   return { text, buttons };
