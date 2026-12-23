@@ -5,62 +5,18 @@ import { clientTextLine } from "./client-text.js";
  * ADMIN
  * ========================================================= */
 
+/* Наступний крок за статусом. Закриття заявки — у меню «Ще» (request-card.js). */
 export function buildStatusButtons(requestCode, status, calculatorUrl = "") {
-  const row1 = [];
-  const row2 = [];
-
-  if (status === "new" || status === "processing" || status === "estimate") {
-    if (calculatorUrl) {
-      row1.push({
-        text: "🧮 Прорахувати",
-        url: calculatorUrl,
-      });
-    }
-
-    row2.push({
-      text: "❌ Відмова",
-      callback_data: `status:${requestCode}:cancelled`,
-    });
-
-  } else if (status === "approved" || status === "scheduled") {
-
-    row1.push({
-      text: "🔧 У роботі",
-      callback_data: `status:${requestCode}:installation`,
-    });
-
-    row2.push({
-      text: "❌ Відмова",
-      callback_data: `status:${requestCode}:cancelled`,
-    });
-
-  } else if (status === "installation") {
-
-    row1.push({
-      text: "✅ Завершено",
-      callback_data: `status:${requestCode}:completed`,
-    });
-
-    row2.push({
-      text: "❌ Відмова",
-      callback_data: `status:${requestCode}:cancelled`,
-    });
-
-  } else if (status === "service") {
-
-    row1.push({
-      text: "✅ Завершено",
-      callback_data: `status:${requestCode}:completed`,
-    });
-
+  if (["new", "processing", "estimate"].includes(status)) {
+    return calculatorUrl ? [[{ text: "🧮 Прорахувати", url: calculatorUrl }]] : [];
   }
-
-  const keyboard = [];
-
-  if (row1.length) keyboard.push(row1);
-  if (row2.length) keyboard.push(row2);
-
-  return keyboard;
+  if (status === "approved" || status === "scheduled") {
+    return [[{ text: "🔧 У роботі", callback_data: `status:${requestCode}:installation` }]];
+  }
+  if (status === "installation" || status === "service") {
+    return [[{ text: "✅ Завершено", callback_data: `status:${requestCode}:completed` }]];
+  }
+  return [];
 }
 
 

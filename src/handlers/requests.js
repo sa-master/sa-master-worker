@@ -13,11 +13,10 @@ import {
   answerCallbackQuery,
 } from "../lib/telegram.js";
 import {
-  buildStatusButtons,
   canChangeStatus,
   formatRequestText,
 } from "../lib/telegram-buttons.js";
-import { askTransferRows, buildReplyRows, buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
+import { buildReplyScreen, buildCancelScreen } from "../lib/reply.js";
 import { clientTextLine, contactChannelLine } from "../lib/client-text.js";
 import { canOfferTransfer, requestAllowsMasterTransfer } from "../lib/transfer.js";
 import { handleClientConsent, handleConsentCallback } from "./transfer-consent.js";
@@ -34,7 +33,7 @@ import {
   notifyClient,
   listRequests,
 } from "./client-chat.js";
-import { calculatorUrl, dropCard, refreshCard, trackCard } from "./request-card.js";
+import { calculatorUrl, cardButtons, dropCard, handleMoreCallback, refreshCard, trackCard } from "./request-card.js";
 import {
   banMasterFromJobsGroup,
   unbanMasterFromJobsGroup,
@@ -1126,42 +1125,15 @@ export async function handleCreateRequest(request, env, headers) {
     clientTextLine({ notes, request_details: requestDetails }),
   ].filter(Boolean).join("\n");
 
-  const buttons = buildStatusButtons(
-    requestCode,
-    "new",
-    calculatorUrl(
-      requestCode,
-      estimateToken,
-      new URL(request.url).origin,
-      env
-    )
+  const buttons = cardButtons(
+    {
+      request_code: requestCode,
+      status: "new",
+      phone: normalizedPhone,
+      request_details: requestDetails,
+    },
+    calculatorUrl(requestCode, estimateToken, new URL(request.url).origin, env)
   );
-
-  buttons.unshift(...buildReplyRows({
-    request_code: requestCode,
-    status: "new",
-    phone: normalizedPhone,
-  }));
-
-  if (requestDetails) {
-    let parsedRequestDetails = null;
-    try {
-      parsedRequestDetails = JSON.parse(requestDetails);
-    } catch {}
-
-    if (parsedRequestDetails?.transfer_consent === "yes") {
-      buttons.push([{
-        text: "🤝 Передати майстрам",
-        callback_data: `transfer_to_jobs:${requestCode}`,
-      }]);
-    }
-  }
-
-  buttons.push(...askTransferRows({
-    request_code: requestCode,
-    status: "new",
-    request_details: requestDetails,
-  }));
 
   const chatUrl = await createRequestChat(env, requestId, {
     timing,
@@ -2009,6 +1981,10 @@ export async function handleTelegramWebhook(
   }
 
   if (await handleConsentCallback(env, cq, origin)) {
+    return json({ ok: true }, headers);
+  }
+
+  if (await handleMoreCallback(env, cq, origin)) {
     return json({ ok: true }, headers);
   }
 

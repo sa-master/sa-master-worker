@@ -222,16 +222,16 @@ export function buildReplyScreen(req, rawIndex, env, canTransfer = false, chat =
   };
 }
 
-/* Перед остаточною відмовою пропонуємо передати заявку іншим майстрам. */
+/* Перед остаточним закриттям пропонуємо передати заявку іншим майстрам. */
 export function buildCancelScreen(req) {
   return {
     text: [
-      `❌ ВІДМОВА · ${req.request_code}`,
+      `🗄 ЗАКРИТИ ЗАЯВКУ · ${req.request_code}`,
       `👤 ${req.name || "—"}`,
       "",
-      "Клієнт дозволив передати заявку іншим майстрам. Передати замість відмови?",
+      "Клієнт дозволив передати заявку іншим майстрам. Передати замість закриття?",
       "",
-      "Після відмови заявка закриється остаточно. Клієнт повідомлення не отримає, напишіть йому самі.",
+      "Закриту заявку повернути не можна. Клієнт повідомлення не отримає, напишіть йому самі.",
     ].join("\n"),
     buttons: [
       [transferButton(req)],
@@ -239,7 +239,7 @@ export function buildCancelScreen(req) {
         text: "✍️ Написати клієнту про відмову",
         callback_data: `reply:${req.request_code}:${TEMPLATES.findIndex((t) => t.refusal)}`,
       }],
-      [{ text: "❌ Усе одно відмовити", callback_data: `cancel_now:${req.request_code}` }],
+      [{ text: "🗄 Усе одно закрити", callback_data: `cancel_now:${req.request_code}` }],
       [{ text: "⬅️ До заявки", callback_data: `request_open:${req.request_code}` }],
     ],
   };
