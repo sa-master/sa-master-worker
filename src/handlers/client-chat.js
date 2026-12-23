@@ -308,7 +308,7 @@ export async function handleOwnerReply(env, msg, origin) {
 /* Кнопки чату. Повертає true, якщо кнопка звідси. */
 export async function handleChatCallback(env, cq, origin) {
   const [action, code, template] = String(cq.data || "").split(":");
-  if (!["chat_write", "chat_send", "chat_answered"].includes(action)) return false;
+  if (!["chat_write", "chat_cancel", "chat_send", "chat_answered"].includes(action)) return false;
 
   const chatId = cq.message.chat.id;
   const messageId = cq.message.message_id;
@@ -331,7 +331,9 @@ export async function handleChatCallback(env, cq, origin) {
     const prompt = await callTelegram(env, "sendMessage", {
       chat_id: chatId,
       text: `✉️ ${code} · ${req.name || "Клієнт"}\nНапишіть повідомлення для клієнта. Можна додати фото.`,
-      reply_markup: { force_reply: true, input_field_placeholder: "Повідомлення клієнту" },
+      // не force_reply: через нього Telegram назавжди ховає нижнє меню.
+      // Наступне повідомлення власника сюди спрямує sa-master-bot (trackClientDraft).
+      reply_markup: { inline_keyboard: [[{ text: "✖️ Скасувати", callback_data: `chat_cancel:${code}` }]] },
     });
     if (prompt.ok) {
       await env.DB.prepare(`
@@ -340,6 +342,15 @@ export async function handleChatCallback(env, cq, origin) {
       if (previous) await removeMessage(env, chatId, previous);
     }
     await answerCallbackQuery(env, cq.id, "");
+    return true;
+  }
+
+  if (action === "chat_cancel") {
+    await env.DB.prepare(`
+      UPDATE request_chats SET prompt_message_id = NULL WHERE request_id = ?
+    `).bind(req.id).run();
+    await removeMessage(env, chatId, messageId);
+    await answerCallbackQuery(env, cq.id, "Скасовано");
     return true;
   }
 
